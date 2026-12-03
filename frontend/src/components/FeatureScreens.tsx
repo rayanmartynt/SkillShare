@@ -11,7 +11,7 @@ import {
   addPostComment, addProjectComment, changePassword, completeLesson, completeLocalTestCheckout, createCourse, createMarketplaceBook, deleteMessage, deleteNotification, deleteProject,
   editMessage,
   findPeople, getCourseDetails, getDigitalBookDownloadUrl, getLessonDetails, getMarketplaceOrder, getSellerPayoutProfile, getProjectComments, getPostComments,
-  listConversations, listCreatedCourses, listMessages, listNotifications, listProjects, listMarketplaceBooks, listMarketplaceOrders, listMyBooks,
+  hideMarketplaceOrder, listConversations, listCreatedCourses, listMessages, listNotifications, listProjects, listMarketplaceBooks, listMarketplaceOrders, listMyBooks,
   getPublicProfile, markNotificationsRead, publishCourse, saveProfile, saveProject, saveSellerPayoutProfile, sendMessage, startMarketplaceCheckout,
   startConversation, submitLessonExercises, uploadDigitalBook, uploadCourseVideo, uploadImage,
   type ChatMessage, type Comment, type Conversation, type MarketplaceBook, type Notification, type Project, type PublicProfile,
@@ -343,6 +343,8 @@ export function BooksScreen({ user, onNeedSignIn, onTestCheckout, onCreateCourse
   const [shipping, setShipping] = useState({ fullName: user?.full_name ?? '', phone: '', address: '', city: '', region: '' })
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [hidingOrderId, setHidingOrderId] = useState('')
+  const [orderError, setOrderError] = useState('')
 
   async function handleBookFile(file?: File) {
     if (!file) return
@@ -415,6 +417,19 @@ export function BooksScreen({ user, onNeedSignIn, onTestCheckout, onCreateCourse
     } catch (checkoutError) {
       setCheckoutError(checkoutError instanceof Error ? checkoutError.message : 'Could not start book checkout')
       setBuyingBook('')
+    }
+  }
+
+  async function hideOrder(orderId: string) {
+    setHidingOrderId(orderId)
+    setOrderError('')
+    try {
+      await hideMarketplaceOrder(orderId)
+      await queryClient.invalidateQueries({ queryKey: ['marketplace-orders', user?.id] })
+    } catch (hideError) {
+      setOrderError(hideError instanceof Error ? hideError.message : 'Could not hide this order')
+    } finally {
+      setHidingOrderId('')
     }
   }
 
@@ -497,18 +512,23 @@ export function BooksScreen({ user, onNeedSignIn, onTestCheckout, onCreateCourse
     </section>
 
     {user && <section className="feature-panel">
-      <div><h2>Your book orders</h2><p>{import.meta.env.DEV ? 'Development orders are simulated; no money or payouts are processed.' : 'Review your purchases and creator sales.'}</p></div>
+      <div><h2>Your book orders</h2><p>{import.meta.env.DEV ? 'Development orders are simulated; no money or payouts are processed.' : 'Review your purchases and creator sales.'} Hiding an order only removes it from your list; it does not affect the other person’s record or your purchase access.</p></div>
+      {orderError && <p className="feature-error" role="alert">{orderError}</p>}
       {myBooksQuery.isLoading || ordersQuery.isLoading ? <p className="rail-empty">Loading your books and sales…</p>
         : myBooksQuery.error || ordersQuery.error ? <p className="feature-error" role="alert">{myBooksQuery.error?.message ?? ordersQuery.error?.message}</p>
           : <div className="book-order-list">
             {myBookOrders.map((order) => <article className="feature-list-row" key={`purchase-${order.id}`}>
               <div><strong>{order.product_title}</strong><small>Purchase · {order.status} · {order.created_at ? new Date(order.created_at).toLocaleDateString() : ''}</small></div>
-              {order.status === 'paid' && order.book_id && order.book_format === 'digital' && <a className="feature-secondary" href={getDigitalBookDownloadUrl(order.book_id)}>Download</a>}
+              <div className="feature-actions">
+                {order.status === 'paid' && order.book_id && order.book_format === 'digital' && <a className="feature-secondary" href={getDigitalBookDownloadUrl(order.book_id)}>Download</a>}
+                <button type="button" className="feature-secondary danger-text" disabled={Boolean(hidingOrderId)} onClick={() => void hideOrder(order.id)}>{hidingOrderId === order.id ? 'Hiding…' : 'Hide'}</button>
+              </div>
             </article>)}
             {sales.map((order) => <article className="feature-list-row" key={`sale-${order.id}`}>
               <div><strong>{order.product_title}</strong><small>Sale · {order.status} · seller share {(order.seller_amount_cents / 100).toFixed(2)} {order.currency_code}{!import.meta.env.DEV && ` · payout ${order.payout_status}`}</small>
                 {order.shipping_address && <small>Ship to {order.shipping_address.fullName}, {order.shipping_address.address}, {order.shipping_address.city}, {order.shipping_address.region} · {order.shipping_address.phone}</small>}
               </div>
+              <button type="button" className="feature-secondary danger-text" disabled={Boolean(hidingOrderId)} onClick={() => void hideOrder(order.id)}>{hidingOrderId === order.id ? 'Hiding…' : 'Hide'}</button>
             </article>)}
             {myBooksQuery.data?.map((book) => <article className="feature-list-row" key={`listing-${book.id}`}>
               <div><strong>{book.title}</strong><small>{book.status} · {book.sales_count ?? 0} sales · {(book.price_cents / 100).toFixed(2)} {book.currency_code}</small></div>

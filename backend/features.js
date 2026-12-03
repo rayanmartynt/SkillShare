@@ -610,7 +610,11 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          LEFT JOIN marketplace_books book ON book.id = order_row.book_id
          JOIN profiles buyer_side ON buyer_side.user_id = order_row.buyer_id
          JOIN profiles seller_side ON seller_side.user_id = order_row.seller_id
-         WHERE order_row.buyer_id = $1 OR order_row.seller_id = $1
+         WHERE (order_row.buyer_id = $1 OR order_row.seller_id = $1)
+           AND NOT EXISTS (
+             SELECT 1 FROM marketplace_order_hidden_for hidden
+             WHERE hidden.order_id = order_row.id AND hidden.user_id = $1
+           )
          ORDER BY order_row.created_at DESC
          LIMIT 100`,
         [request.userId],
@@ -618,6 +622,25 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
       return response.json({ orders: rows })
     } catch (error) {
       return errorResponse(response, error, 'Could not load marketplace orders')
+    }
+  })
+
+  router.delete('/me/marketplace/orders/:id', requireUser, async (request, response) => {
+    const id = uuidSchema.safeParse(request.params.id)
+    if (!id.success) return response.status(400).json({ error: 'Invalid order ID' })
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO marketplace_order_hidden_for (order_id, user_id)
+         SELECT id, $2 FROM marketplace_orders
+         WHERE id = $1 AND product_type = 'book' AND (buyer_id = $2 OR seller_id = $2)
+         ON CONFLICT (order_id, user_id) DO UPDATE SET hidden_at = now()
+         RETURNING order_id`,
+        [id.data, request.userId],
+      )
+      if (!rows[0]) return response.status(404).json({ error: 'Book order not found' })
+      return response.status(204).end()
+    } catch (error) {
+      return errorResponse(response, error, 'Could not hide book order')
     }
   })
 

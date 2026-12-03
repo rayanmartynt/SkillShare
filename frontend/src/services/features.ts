@@ -256,6 +256,10 @@ export async function listMarketplaceOrders() {
   return result.orders
 }
 
+export async function hideMarketplaceOrder(orderId: string) {
+  return request<void>(`/me/marketplace/orders/${encodeURIComponent(orderId)}`, { method: 'DELETE' })
+}
+
 export async function getMarketplaceOrder(orderId: string) {
   const result = await request<{ order: {
     id: string
