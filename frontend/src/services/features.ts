@@ -130,7 +130,7 @@ export type MarketplaceOrder = {
   platform_fee_cents: number
   seller_amount_cents: number
   currency_code: string
-  status: string
+  status: 'pending' | 'paid' | 'cancelled' | 'failed'
   payout_status: string
   created_at: string
   paid_at: string | null

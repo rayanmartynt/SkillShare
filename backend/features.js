@@ -259,6 +259,25 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
+  router.get('/people/suggested', requireUser, async (request, response) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT p.user_id AS id, p.username, p.full_name, p.avatar_url, p.headline
+         FROM profiles p
+         WHERE p.user_id <> $1
+           AND NOT EXISTS (
+             SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id
+           )
+         ORDER BY p.created_at DESC
+         LIMIT 10`,
+        [request.userId],
+      )
+      return response.json({ people: rows })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load suggested people')
+    }
+  })
+
   router.get('/people/search', requireUser, async (request, response) => {
     const query = z.string().trim().min(2).max(80).safeParse(request.query.q)
     if (!query.success) return response.status(400).json({ error: 'Search needs at least two characters' })

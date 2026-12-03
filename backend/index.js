@@ -494,26 +494,6 @@ app.delete('/api/posts/:id/reaction', requireUser, async (request, response) => 
   }
 })
 
-app.get('/api/people/suggested', requireUser, async (request, response) => {
-  try {
-    const { rows } = await pool.query(
-      `SELECT p.user_id AS id, p.username, p.full_name, p.avatar_url, p.headline
-       FROM profiles p
-       WHERE p.user_id <> $1
-         AND NOT EXISTS (
-           SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id
-         )
-       ORDER BY p.created_at DESC
-       LIMIT 10`,
-      [request.userId],
-    )
-    return response.json({ people: rows })
-  } catch (error) {
-    console.error('Could not load suggested people', error)
-    return response.status(500).json({ error: 'Could not load suggested people' })
-  }
-})
-
 app.post('/api/people/:id/follow', requireUser, async (request, response) => {
   const personId = z.string().uuid().safeParse(request.params.id)
   if (!personId.success) return response.status(400).json({ error: 'Invalid profile ID' })

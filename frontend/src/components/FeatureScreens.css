@@ -21,6 +21,8 @@
 }
 .feature-primary { border-color: var(--primary); background: var(--primary); color: #fff; }
 .feature-primary:disabled, .feature-secondary:disabled { opacity: .55; cursor: not-allowed; }
+.seller-form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.seller-form-toggle { width: fit-content; }
 .feature-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .feature-error { color: #c1465c !important; font-size: 11px; }
 .feature-success { display: flex; align-items: center; gap: 6px; color: #259267 !important; font-size: 11px; }
@@ -82,6 +84,7 @@
 .lesson-notes { white-space: pre-wrap; line-height: 1.7; color: var(--text); font-size: 13px; }
 .community-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
 .community-grid .community-card { min-width: 0; }
+.community-create-toggle { width: fit-content; }
 .community-visibility-badge { display: inline-flex; margin-bottom: 7px; padding: 4px 7px; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: 8px; font-weight: 800; text-transform: uppercase; }
 .community-private-notice { display: grid; justify-items: start; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .community-private-notice p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
@@ -157,7 +160,7 @@
 .conversation-filters { display: flex; gap: 7px; padding: 0 4px 4px; }
 .conversation-filters button { min-height: 30px; padding: 0 13px; border: 1px solid var(--line); border-radius: 18px; background: var(--bg); color: var(--muted); font-size: 10px; font-weight: 700; cursor: pointer; }
 .conversation-filters button.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
-.conversation-list { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 3px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 2px 0; }
+.conversation-list { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; gap: 3px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 2px 0; border: 0; }
 .conversation-row, .feature-search-results button { display: grid; gap: 4px; padding: 10px; border: 0; border-radius: 10px; text-align: left; background: transparent; color: var(--text); }
 .conversation-row { width: 100%; min-height: 67px; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: center; gap: 10px; }
 .conversation-row:hover, .feature-search-results button:hover { background: var(--bg); }
@@ -374,6 +377,26 @@
 .exercise-correct { color: #259267; }
 .exercise-incorrect { color: #c1465c; }
 @media (max-width: 760px) {
+  .feature-stack { gap: 14px; margin-top: 14px; }
+  .feature-panel { padding: 16px; border-radius: 12px; }
+  .feature-form { gap: 16px; }
+  .feature-field { gap: 8px; font-size: 12px; }
+  .feature-field input, .feature-field select { min-height: 44px; font-size: 14px; }
+  .feature-field textarea { min-height: 96px; font-size: 14px; }
+  .feature-primary, .feature-secondary { min-height: 42px; font-size: 12px; }
+  .community-create-toggle { width: 100%; }
+  .seller-form-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .seller-form-actions > .seller-form-toggle { width: 100%; }
+  .upload-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-items: start; }
+  .upload-row input { width: 100%; min-width: 0; min-height: 42px; padding: 8px; font-size: 12px; }
+  .upload-row small { min-width: 0; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+  .feature-form > .feature-field input[type="file"] { max-width: 100%; min-height: 44px; font-size: 12px; overflow: hidden; }
+  .feature-form > .feature-field > small { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+  .feature-form input[type="file"]::file-selector-button { min-height: 30px; }
+  .book-market-grid { gap: 12px; }
+  .book-market-card > img { height: 210px; }
+  .book-market-details { gap: 10px; padding: 15px; }
+  .shipping-form { gap: 12px; }
   .feature-form-grid, .community-grid, .feature-project-grid { grid-template-columns: 1fr; }
   .community-profile-image-fields { grid-template-columns: 1fr; }
   .community-profile-edit-actions { flex-wrap: wrap; }

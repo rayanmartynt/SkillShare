@@ -15,7 +15,7 @@ import './App.css'
 import { CourseCover } from './components/CourseCover'
 import { getCurrentUser, signIn, signOut, signUp, type AuthUser } from './services/auth'
 import { enrollCourse, listCourses, listMyEnrollments } from './services/learning'
-import { findPeople, getMarketplaceOrder, listProjects, startConversation, startMarketplaceCheckout, type PublicProfile } from './services/features'
+import { findPeople, listProjects, startConversation, startMarketplaceCheckout, type PublicProfile } from './services/features'
 
 const AccountSettings = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.AccountSettings })))
 const CommunitiesScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.CommunitiesScreen })))
@@ -23,7 +23,7 @@ const CourseStudio = lazy(() => import('./components/FeatureScreens').then((modu
 const BooksScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.BooksScreen })))
 const LearningPlayer = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.LearningPlayer })))
 const MessagesScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.MessagesScreen })))
-const MarketplaceTestCheckout = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.MarketplaceTestCheckout })))
+const MarketplaceCheckoutPage = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.MarketplaceCheckoutPage })))
 const NotificationsButton = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.NotificationsButton })))
 const PostCard = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.PostCard })))
 const ProfileScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.ProfileScreen })))
@@ -53,10 +53,9 @@ function App() {
   const [todayLabel] = useState(() => new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }).toUpperCase())
   const [search, setSearch] = useState('')
   const [exploreSection, setExploreSection] = useState<'Courses' | 'Tutorials' | 'Roadmaps'>('Courses')
+  const [courseCreatorOpen, setCourseCreatorOpen] = useState(false)
   const [courseFilter, setCourseFilter] = useState('Popular')
-  const [toast, setToast] = useState(() => new URLSearchParams(window.location.search).get('checkout') === 'return'
-    ? 'Confirming your Monime payment…'
-    : '')
+  const [toast, setToast] = useState('')
   const [postDraft, setPostDraft] = useState('')
   const [postBusy, setPostBusy] = useState(false)
   const [postError, setPostError] = useState('')
@@ -74,9 +73,14 @@ function App() {
   const [profileUsername, setProfileUsername] = useState('')
   const [profileReturnNav, setProfileReturnNav] = useState('Home')
   const [pendingConversationId, setPendingConversationId] = useState('')
-  const [testCheckoutOrderId, setTestCheckoutOrderId] = useState(() => {
+  const [checkoutPage, setCheckoutPage] = useState<{ orderId: string; mode: 'test' | 'payment' } | null>(() => {
     const params = new URLSearchParams(window.location.search)
-    return params.get('checkout') === 'test' ? params.get('orderId') ?? '' : ''
+    const checkout = params.get('checkout')
+    const orderId = params.get('orderId')
+    if (!orderId) return null
+    if (checkout === 'test') return { orderId, mode: 'test' }
+    if (checkout === 'return' || checkout === 'cancelled') return { orderId, mode: 'payment' }
+    return null
   })
   const catalogQuery = useQuery({
     queryKey: ['courses'],
@@ -96,7 +100,7 @@ function App() {
     retry: false,
   })
   const postsQuery = useQuery({
-    queryKey: ['posts'],
+    queryKey: ['posts', user?.id],
     queryFn: listPosts,
     enabled: activeNav === 'Home',
     retry: false,
@@ -129,48 +133,6 @@ function App() {
   useEffect(() => {
     localStorage.removeItem('skillshare-communities')
   }, [])
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const checkoutState = params.get('checkout')
-    const orderId = params.get('orderId')
-    if (checkoutState !== 'return' || !orderId || !user) return
-    const checkoutOrderId = orderId
-    let active = true
-    let timeoutId = 0
-    let attempts = 0
-    async function checkOrder() {
-      try {
-        const order = await getMarketplaceOrder(checkoutOrderId)
-        if (!active) return
-        if (order.status === 'paid') {
-          await Promise.all([
-            queryClient.invalidateQueries({ queryKey: ['my-enrollments'] }),
-            queryClient.invalidateQueries({ queryKey: ['marketplace-orders'] }),
-            queryClient.invalidateQueries({ queryKey: ['marketplace-books'] }),
-          ])
-          setToast('Payment confirmed. Your purchase is ready.')
-          window.history.replaceState({}, '', window.location.pathname)
-          return
-        }
-        if (order.status === 'failed' || order.status === 'cancelled') {
-          setToast('Payment was not completed.')
-          window.history.replaceState({}, '', window.location.pathname)
-          return
-        }
-      } catch {
-        if (!active) return
-      }
-      attempts += 1
-      if (attempts < 10 && active) timeoutId = window.setTimeout(() => void checkOrder(), 2000)
-      else if (active) setToast('Payment is still processing. Your purchase will appear after Monime confirms it.')
-    }
-    void checkOrder()
-    return () => {
-      active = false
-      window.clearTimeout(timeoutId)
-    }
-  }, [queryClient, user])
 
   useEffect(() => {
     realtime.connect()
@@ -240,6 +202,11 @@ function App() {
     }
   }
 
+  function openMarketplaceTestCheckout(orderId: string) {
+    setCheckoutPage({ orderId, mode: 'test' })
+    window.history.replaceState({}, '', `${window.location.pathname}?checkout=test&orderId=${encodeURIComponent(orderId)}`)
+  }
+
   async function handlePaidCoursePurchase(courseId: string) {
     setPurchaseError('')
     if (!user) {
@@ -253,9 +220,8 @@ function App() {
       const checkout = await startMarketplaceCheckout('course', courseId)
       if (checkout.testMode) {
         if (!checkout.checkoutUrl) throw new Error('Test checkout did not return an order page.')
-        setTestCheckoutOrderId(checkout.orderId)
+        openMarketplaceTestCheckout(checkout.orderId)
         setCheckoutCourse('')
-        window.history.replaceState({}, '', window.location.pathname)
         return
       }
 
@@ -267,9 +233,9 @@ function App() {
     }
   }
 
-  function closeMarketplaceTestCheckout() {
+  function closeMarketplaceCheckout() {
     window.history.replaceState({}, '', window.location.pathname)
-    setTestCheckoutOrderId('')
+    setCheckoutPage(null)
   }
 
   async function handleSignOut() {
@@ -553,7 +519,7 @@ function App() {
                   onViewProfile={openPublicProfile}
                   onNeedSignIn={() => {
                     setAuthMode('sign-in')
-                    setAuthError('Sign in to join a community.')
+                    setAuthError('Sign in to create or join a community.')
                     setAuthOpen(true)
                   }}
                 />
@@ -605,7 +571,12 @@ function App() {
                   <RoadmapsScreen onOpenCourse={(slug) => void openCourse(slug)} />
                 ) : (
                 <>
-                  <CourseStudio user={user} onOpenCourse={setOpenCourseSlug} />
+                  <CourseStudio
+                    user={user}
+                    onOpenCourse={setOpenCourseSlug}
+                    createFormOpen={courseCreatorOpen}
+                    onCreateFormOpenChange={setCourseCreatorOpen}
+                  />
                   <div className="filter-row" aria-label="Course filters">
                     {['Popular', 'Beginner', 'Free', 'Premium', 'New'].map((filter) => (
                       <button className={courseFilter === filter ? 'active' : ''} key={filter} onClick={() => setCourseFilter(filter)}>{filter}</button>
@@ -656,8 +627,11 @@ function App() {
                   setAuthError('Sign in to buy or sell developer books.')
                   setAuthOpen(true)
                 }} onTestCheckout={(orderId) => {
-                  setTestCheckoutOrderId(orderId)
-                  window.history.replaceState({}, '', window.location.pathname)
+                  openMarketplaceTestCheckout(orderId)
+                }} onCreateCourse={() => {
+                  setExploreSection('Courses')
+                  setCourseCreatorOpen(true)
+                  setActiveNav('Explore')
                 }} />
               ) : activeNav === 'Profile' ? (
                 user ? <ProfileScreen
@@ -852,19 +826,16 @@ function App() {
         setActiveNav(label)
         setMobileMoreOpen(false)
       }} /></Suspense>}
-      {testCheckoutOrderId && <Suspense fallback={<div className="marketplace-checkout-backdrop"><p className="marketplace-checkout-state">Opening test checkout…</p></div>}>
-        <MarketplaceTestCheckout
-          orderId={testCheckoutOrderId}
+      {checkoutPage && <Suspense fallback={<div className="marketplace-checkout-page"><section className="marketplace-checkout-panel"><p className="marketplace-checkout-state">Opening checkout…</p></section></div>}>
+        <MarketplaceCheckoutPage
+          orderId={checkoutPage.orderId}
+          mode={checkoutPage.mode}
           user={user}
-          onClose={closeMarketplaceTestCheckout}
+          onClose={closeMarketplaceCheckout}
           onNeedSignIn={() => {
             setAuthMode('sign-in')
-            setAuthError('Sign in to complete this test checkout.')
+            setAuthError('Sign in to continue checkout.')
             setAuthOpen(true)
-          }}
-          onComplete={() => {
-            closeMarketplaceTestCheckout()
-            setToast('Test checkout complete. No payment was processed.')
           }}
         />
       </Suspense>}

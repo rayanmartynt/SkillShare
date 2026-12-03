@@ -143,7 +143,11 @@ function MarketplaceDevelopmentNotice() {
   </section>
 }
 
-export function CourseStudio({ user, onOpenCourse }: Props & { onOpenCourse: (slug: string) => void }) {
+export function CourseStudio({ user, onOpenCourse, createFormOpen, onCreateFormOpenChange }: Props & {
+  onOpenCourse: (slug: string) => void
+  createFormOpen: boolean
+  onCreateFormOpenChange: (open: boolean) => void
+}) {
   const queryClient = useQueryClient()
   const coursesQuery = useQuery({
     queryKey: ['created-courses', user?.id],
@@ -211,7 +215,14 @@ export function CourseStudio({ user, onOpenCourse }: Props & { onOpenCourse: (sl
   return (
     <div className="feature-stack">
       {import.meta.env.DEV ? <MarketplaceDevelopmentNotice /> : <SellerPayoutSettings user={user} />}
-      <form className="feature-panel feature-form" onSubmit={(event) => void submit(event)}>
+      <button
+        type="button"
+        className="feature-primary seller-form-toggle"
+        aria-expanded={createFormOpen}
+        aria-controls={createFormOpen ? 'course-creation-form' : undefined}
+        onClick={() => onCreateFormOpenChange(!createFormOpen)}
+      >{createFormOpen ? 'Close course form' : 'Create a course'}</button>
+      {createFormOpen && <form id="course-creation-form" className="feature-panel feature-form" onSubmit={(event) => void submit(event)}>
         <div><h2>Create a course</h2><p>Add a course-specific cover, upload lesson videos, and choose free or paid access. Courses are saved as drafts before you publish them.</p></div>
         <label className="feature-field">Course title<input required minLength={3} maxLength={160} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
         <label className="feature-field">Description<textarea maxLength={10000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
@@ -257,7 +268,7 @@ export function CourseStudio({ user, onOpenCourse }: Props & { onOpenCourse: (sl
         {notice && <p className="feature-success" role="status"><Check size={16} />{notice}</p>}
         {error && <p className="feature-error" role="alert">{error}</p>}
         <button className="feature-primary" disabled={busy}>{busy ? 'Saving…' : 'Save draft'}</button>
-      </form>
+      </form>}
 
       <section className="feature-panel">
         <div><h2>Your courses</h2><p>Manage your drafts and published courses.</p></div>
@@ -305,11 +316,16 @@ export function TutorialsScreen({ onOpenCourse }: { onOpenCourse: (slug: string)
   </section>
 }
 
-export function BooksScreen({ user, onNeedSignIn, onTestCheckout }: Props & { onNeedSignIn: () => void; onTestCheckout: (orderId: string) => void }) {
+export function BooksScreen({ user, onNeedSignIn, onTestCheckout, onCreateCourse }: Props & {
+  onNeedSignIn: () => void
+  onTestCheckout: (orderId: string) => void
+  onCreateCourse: () => void
+}) {
   const queryClient = useQueryClient()
   const booksQuery = useQuery({ queryKey: ['marketplace-books'], queryFn: listMarketplaceBooks, retry: false })
   const myBooksQuery = useQuery({ queryKey: ['my-books', user?.id], queryFn: listMyBooks, enabled: Boolean(user), retry: false })
   const ordersQuery = useQuery({ queryKey: ['marketplace-orders', user?.id], queryFn: listMarketplaceOrders, enabled: Boolean(user), retry: false })
+  const [bookFormOpen, setBookFormOpen] = useState(false)
   const [title, setTitle] = useState('')
   const [authorName, setAuthorName] = useState(user?.full_name ?? '')
   const [description, setDescription] = useState('')
@@ -407,8 +423,18 @@ export function BooksScreen({ user, onNeedSignIn, onTestCheckout }: Props & { on
 
   return <div className="feature-stack">
     {user && (import.meta.env.DEV ? <MarketplaceDevelopmentNotice /> : <SellerPayoutSettings user={user} />)}
-    {user && <form className="feature-panel feature-form" onSubmit={(event) => void submitBook(event)}>
-      <div><h2>Sell a developer book</h2>      <p>List your programming book for digital delivery or print delivery. Digital files are available to sellers and buyers after checkout is completed.</p></div>
+    {user && <div className="seller-form-actions">
+      <button
+        type="button"
+        className="feature-primary seller-form-toggle"
+        aria-expanded={bookFormOpen}
+        aria-controls={bookFormOpen ? 'book-listing-form' : undefined}
+        onClick={() => setBookFormOpen((open) => !open)}
+      >{bookFormOpen ? 'Close book form' : 'Sell a book'}</button>
+      <button type="button" className="feature-secondary seller-form-toggle" onClick={onCreateCourse}>Create a course</button>
+    </div>}
+    {user && bookFormOpen && <form id="book-listing-form" className="feature-panel feature-form" onSubmit={(event) => void submitBook(event)}>
+      <div><h2>Sell a developer book</h2><p>List your programming book for digital delivery or print delivery. Digital files are available to sellers and buyers after checkout is completed.</p></div>
       <label className="feature-field">Book title<input required minLength={3} maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
       <label className="feature-field">Author name<input required minLength={2} maxLength={120} value={authorName} onChange={(event) => setAuthorName(event.target.value)} /></label>
       <label className="feature-field">Description<textarea maxLength={10000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
@@ -493,22 +519,40 @@ export function BooksScreen({ user, onNeedSignIn, onTestCheckout }: Props & { on
   </div>
 }
 
-export function MarketplaceTestCheckout({ orderId, user, onClose, onNeedSignIn, onComplete }: {
+export function MarketplaceCheckoutPage({ orderId, mode, user, onClose, onNeedSignIn }: {
   orderId: string
+  mode: 'test' | 'payment'
   user: AuthUser | null
   onClose: () => void
   onNeedSignIn: () => void
-  onComplete: () => void
 }) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previousOverflow
+    }
+  }, [])
   const orderQuery = useQuery({
     queryKey: ['marketplace-order', orderId, user?.id],
     queryFn: () => getMarketplaceOrder(orderId),
     enabled: Boolean(user && orderId),
     retry: false,
+    refetchInterval: (query) => mode === 'payment' && query.state.data?.status === 'pending' ? 2500 : false,
   })
+
+  useEffect(() => {
+    if (orderQuery.data?.status !== 'paid') return
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['my-enrollments'] }),
+      queryClient.invalidateQueries({ queryKey: ['marketplace-orders'] }),
+      queryClient.invalidateQueries({ queryKey: ['marketplace-books'] }),
+      queryClient.invalidateQueries({ queryKey: ['my-books'] }),
+    ])
+  }, [orderQuery.data?.status, queryClient])
 
   async function completeCheckout() {
     setBusy(true)
@@ -520,9 +564,9 @@ export function MarketplaceTestCheckout({ orderId, user, onClose, onNeedSignIn, 
         queryClient.invalidateQueries({ queryKey: ['marketplace-orders'] }),
         queryClient.invalidateQueries({ queryKey: ['marketplace-books'] }),
         queryClient.invalidateQueries({ queryKey: ['my-books'] }),
-        queryClient.invalidateQueries({ queryKey: ['marketplace-order', orderId] }),
       ])
-      onComplete()
+      const { data: updatedOrder } = await orderQuery.refetch()
+      if (updatedOrder?.status !== 'paid') throw new Error('Payment could not be confirmed yet. Please check the order status again.')
     } catch (completeError) {
       setError(completeError instanceof Error ? completeError.message : 'Could not complete test checkout')
     } finally {
@@ -530,28 +574,51 @@ export function MarketplaceTestCheckout({ orderId, user, onClose, onNeedSignIn, 
     }
   }
 
-  return <div className="marketplace-checkout-backdrop" role="presentation">
+  const order = orderQuery.data
+  const checkoutNotice = mode === 'test'
+    ? 'Test checkout only. No payment will be collected and no payout will be sent.'
+    : orderQuery.error
+      ? 'We could not retrieve this order.'
+      : order?.status === 'paid'
+        ? 'Payment confirmed. Your purchase details are below.'
+        : order && order.status !== 'pending'
+          ? 'Payment was not completed. Return to SkillShare to try again.'
+          : 'Your payment is being verified. This page will update when confirmation arrives.'
+  return <div className="marketplace-checkout-page">
+    <header className="marketplace-checkout-page-header">
+      <strong>SkillShare</strong>
+      <button type="button" className="feature-secondary" onClick={onClose}>Back to SkillShare</button>
+    </header>
     <section className="marketplace-checkout-panel" role="dialog" aria-modal="true" aria-labelledby="marketplace-checkout-title">
-      <button type="button" className="modal-close" aria-label="Close checkout" onClick={onClose}><X size={18} /></button>
-      <p className="eyebrow">DEVELOPMENT CHECKOUT</p>
-      <h2 id="marketplace-checkout-title">Review your order</h2>
-      <p className="marketplace-test-notice">Test checkout only. No payment will be collected and no payout will be sent.</p>
+      <p className="eyebrow">{mode === 'test' ? 'DEVELOPMENT CHECKOUT' : 'SECURE CHECKOUT'}</p>
+      <h2 id="marketplace-checkout-title">{order?.status === 'paid' ? 'Order confirmed' : 'Review your order'}</h2>
+      <p className="marketplace-test-notice">{checkoutNotice}</p>
       {!user ? <div className="marketplace-checkout-state">
-        <p>Sign in again to continue this test checkout.</p>
+        <p>Sign in again to continue checkout.</p>
         <button className="feature-primary" onClick={onNeedSignIn}>Sign in</button>
       </div> : orderQuery.isLoading ? <p className="marketplace-checkout-state">Loading order…</p>
         : orderQuery.error ? <p className="feature-error" role="alert">{orderQuery.error.message}</p>
-          : orderQuery.data ? <>
+          : order ? <>
             <div className="marketplace-order-summary">
-              <div><small>{orderQuery.data.product_type === 'course' ? 'Course' : `Book · ${orderQuery.data.book_format ?? 'digital'}`}</small><strong>{orderQuery.data.product_title}</strong><small>Creator: {orderQuery.data.seller_name}</small></div>
-              <strong>{(orderQuery.data.amount_cents / 100).toFixed(2)} {orderQuery.data.currency_code}</strong>
+              <div><small>{order.product_type === 'course' ? 'Course' : `Book · ${order.book_format ?? 'digital'}`}</small><strong>{order.product_title}</strong><small>Creator: {order.seller_name}</small></div>
+              <strong>{(order.amount_cents / 100).toFixed(2)} {order.currency_code}</strong>
             </div>
-            {orderQuery.data.status === 'paid' ? <p className="feature-success" role="status"><Check size={16} />Test purchase is complete.</p> : <button className="feature-primary marketplace-complete-button" disabled={busy || orderQuery.data.status !== 'pending'} onClick={() => void completeCheckout()}>
+            {order.status === 'paid' ? <div className="marketplace-confirmation" role="status">
+              <p className="feature-success"><Check size={17} />{mode === 'test' ? 'Test purchase complete.' : 'Payment successful.'}</p>
+              <p>{order.product_type === 'course'
+                ? `${order.product_title} is confirmed and available in My Learning.`
+                : order.book_format === 'digital'
+                  ? `Your purchase of ${order.product_title} is confirmed. Your digital book is ready.`
+                  : `Your printed book order for ${order.product_title} is confirmed.`}</p>
+              {order.product_type === 'book' && order.book_format === 'digital' && order.book_id && <a className="feature-primary marketplace-download-button" href={getDigitalBookDownloadUrl(order.book_id)}>Download your book</a>}
+            </div> : order.status === 'pending' && mode === 'test' ? <button className="feature-primary marketplace-complete-button" disabled={busy} onClick={() => void completeCheckout()}>
               {busy ? 'Completing test checkout…' : 'Complete test checkout'}
-            </button>}
+            </button> : order.status === 'pending' ? <div className="marketplace-checkout-state" role="status">
+              <p>Waiting for payment confirmation. This may take a moment.</p>
+              <button type="button" className="feature-secondary" onClick={() => void orderQuery.refetch()}>Check payment status</button>
+            </div> : <p className="feature-error" role="status">Payment was not completed. You have not received this purchase.</p>}
           </> : null}
       {error && <p className="feature-error" role="alert">{error}</p>}
-      <button className="feature-secondary marketplace-cancel-button" type="button" onClick={onClose}>Cancel and return</button>
     </section>
   </div>
 }
@@ -865,23 +932,24 @@ export function CommunitiesScreen({ user, onViewProfile, onNeedSignIn }: Props &
   const [communitySaving, setCommunitySaving] = useState(false)
   const [communityEditError, setCommunityEditError] = useState('')
   const [error, setError] = useState('')
+  const [createFormOpen, setCreateFormOpen] = useState(false)
+  const selectedCommunity = communitiesQuery.data?.find((community) => community.id === selectedId)
+  const canViewSelectedPosts = selectedCommunity?.privacy === 'public' || selectedCommunity?.is_member === true
   const postsQuery = useQuery({
-    queryKey: ['community-posts', selectedId],
+    queryKey: ['community-posts', selectedId, user?.id],
     queryFn: () => listCommunityPosts(selectedId),
     enabled: Boolean(selectedId && canViewSelectedPosts),
     retry: false,
   })
-  const selectedCommunity = communitiesQuery.data?.find((community) => community.id === selectedId)
-  const canViewSelectedPosts = selectedCommunity?.privacy === 'public' || selectedCommunity?.is_member === true
   const profileCommunity = communitiesQuery.data?.find((community) => community.id === profileCommunityId)
   const moderationQuery = useQuery({
-    queryKey: ['community-moderation', selectedId],
+    queryKey: ['community-moderation', selectedId, user?.id],
     queryFn: () => listPendingCommunityPosts(selectedId),
     enabled: Boolean(selectedId && selectedCommunity?.can_moderate),
     retry: false,
   })
   const membersQuery = useQuery({
-    queryKey: ['community-members', selectedId],
+    queryKey: ['community-members', selectedId, user?.id],
     queryFn: () => listCommunityMembers(selectedId),
     enabled: Boolean(selectedId && selectedCommunity?.can_moderate),
     retry: false,
@@ -1048,7 +1116,15 @@ export function CommunitiesScreen({ user, onViewProfile, onNeedSignIn }: Props &
 
   return (
     <div className="feature-stack">
-      {user && <form className="feature-panel feature-form" onSubmit={(event) => void create(event)}>
+      {user ? <button
+        type="button"
+        className="feature-primary community-create-toggle"
+        aria-expanded={createFormOpen}
+        aria-controls={createFormOpen ? 'community-create-form' : undefined}
+        onClick={() => setCreateFormOpen((open) => !open)}
+      >{createFormOpen ? 'Close community form' : 'Create a community'}</button>
+        : onNeedSignIn && <button type="button" className="feature-secondary community-create-toggle" onClick={onNeedSignIn}>Sign in to create a community</button>}
+      {user && createFormOpen && <form id="community-create-form" className="feature-panel feature-form" onSubmit={(event) => void create(event)}>
         <div><h2>Start a community</h2><p>Create a public community or keep its posts private to members.</p></div>
         <label className="feature-field">Community name<input required minLength={3} maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></label>
         <label className="feature-field">Description<textarea maxLength={3000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
@@ -1270,7 +1346,7 @@ export function PostCard({ post, user, onViewProfile }: { post: Post; user: Auth
 
 function CommentsList({ postId, user, onViewProfile }: { postId: string; user: AuthUser | null; onViewProfile?: (username: string) => void }) {
   const queryClient = useQueryClient()
-  const commentsQuery = useQuery({ queryKey: ['post-comments', postId], queryFn: () => getPostComments(postId), retry: false })
+  const commentsQuery = useQuery({ queryKey: ['post-comments', postId, user?.id], queryFn: () => getPostComments(postId), retry: false })
   const [content, setContent] = useState('')
   const [error, setError] = useState('')
   async function submit(event: FormEvent<HTMLFormElement>) {

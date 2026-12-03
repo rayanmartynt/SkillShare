@@ -378,8 +378,10 @@
 .chat-compose input { height: 40px; border: 1px solid var(--line); border-radius: 20px; background: var(--bg); color: var(--text); outline: 0; padding: 0 14px; font-size: 11px; }
 .chat-compose button { width: 38px; height: 38px; border: 0; border-radius: 50%; background: var(--primary); color: white; display: grid; place-items: center; }
 .toast { position: fixed; right: 24px; bottom: 24px; z-index: 100; border-radius: 10px; background: #202638; color: white; box-shadow: 0 10px 30px rgba(20,24,40,.22); padding: 12px 16px; font-size: 11px; }
-.marketplace-checkout-backdrop { position:fixed;inset:0;z-index:300;display:grid;place-items:center;overflow:auto;padding:20px;background:rgba(8,12,24,.72);backdrop-filter:blur(4px); }
-.marketplace-checkout-panel { position:relative;width:min(100%,520px);padding:30px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);box-shadow:0 24px 80px rgba(0,0,0,.3); }
+.marketplace-checkout-page { position:fixed;inset:0;z-index:70;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;padding:clamp(16px,4vw,36px);background:var(--bg);color:var(--text); }
+.marketplace-checkout-page-header { display:flex;align-items:center;justify-content:space-between;gap:12px;width:min(100%,1040px);margin:0 auto;padding:0 2px 18px; }
+.marketplace-checkout-page-header > strong { color:var(--primary);font:800 21px 'Manrope',sans-serif; }
+.marketplace-checkout-panel { position:relative;width:min(100%,620px);margin:auto;padding:clamp(22px,4vw,36px);border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);box-shadow:0 14px 44px rgba(32,36,56,.1); }
 .marketplace-checkout-panel > .eyebrow { color:var(--primary);font-size:10px;font-weight:800;letter-spacing:.1em; }
 .marketplace-checkout-panel h2 { margin:6px 0 12px;font-size:23px; }
 .marketplace-test-notice { padding:11px 12px;border-radius:8px;background:var(--primary-soft);color:var(--text);font-size:11px;line-height:1.5; }
@@ -389,8 +391,11 @@
 .marketplace-order-summary > div strong { font-size:14px; }
 .marketplace-order-summary > strong { flex:0 0 auto;font-size:16px; }
 .marketplace-complete-button { width:100%;justify-content:center; }
-.marketplace-cancel-button { margin-top:10px; }
 .marketplace-checkout-state { padding:30px 0;text-align:center; }
+.marketplace-confirmation { display:grid;gap:12px;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg); }
+.marketplace-confirmation .feature-success { margin:0;font-size:14px;font-weight:800; }
+.marketplace-confirmation > p:last-of-type { margin:0;color:var(--muted);font-size:12px;line-height:1.6; }
+.marketplace-download-button { min-height:44px;width:fit-content;text-decoration:none; }
 .post-composer { margin-bottom: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .post-composer textarea { display: block; width: 100%; min-height: 74px; resize: vertical; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 12px; }
 .post-composer textarea::placeholder { color: var(--muted); }
@@ -531,6 +536,18 @@
   .app.messages-active.chat-mobile-open .standalone-page,
   .app.messages-active.chat-mobile-open .messages-panel { height: 100dvh; }
   .app.chat-mobile-open .mobile-nav { display: none; }
+  .marketplace-checkout-page { padding:12px 14px calc(14px + env(safe-area-inset-bottom)); }
+  .marketplace-checkout-page-header { padding:0 2px 12px; }
+  .marketplace-checkout-page-header > strong { font-size:19px; }
+  .marketplace-checkout-page-header .feature-secondary { min-height:40px;padding:0 10px;font-size:11px; }
+  .marketplace-checkout-panel { width:100%;margin:auto 0;padding:20px 16px;border-radius:13px; }
+  .marketplace-checkout-panel h2 { font-size:21px; }
+  .marketplace-test-notice { font-size:12px; }
+  .marketplace-order-summary { align-items:flex-start;flex-direction:column;gap:8px;padding:14px 0; }
+  .marketplace-order-summary > strong { font-size:18px; }
+  .marketplace-confirmation { padding:14px; }
+  .marketplace-confirmation > p:last-of-type { font-size:13px; }
+  .marketplace-download-button { width:100%; }
 }
 
 @media (max-width: 430px) {
