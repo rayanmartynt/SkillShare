@@ -341,6 +341,10 @@ export async function markNotificationsRead(ids?: string[]) {
   })
 }
 
+export async function deleteNotification(id: string) {
+  return request<void>(`/me/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 export async function uploadImage(file: File) {
   const response = await fetch('/api/uploads/images', {
     method: 'POST',

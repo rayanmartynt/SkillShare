@@ -1715,6 +1715,21 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
+  router.delete('/me/notifications/:id', requireUser, async (request, response) => {
+    const id = uuidSchema.safeParse(request.params.id)
+    if (!id.success) return response.status(400).json({ error: 'Invalid notification ID' })
+    try {
+      const { rowCount } = await pool.query(
+        'DELETE FROM notifications WHERE id = $1 AND user_id = $2',
+        [id.data, request.userId],
+      )
+      if (!rowCount) return response.status(404).json({ error: 'Notification not found' })
+      return response.status(204).end()
+    } catch (error) {
+      return errorResponse(response, error, 'Could not clear notification')
+    }
+  })
+
   router.get('/me/conversations', requireUser, async (request, response) => {
     try {
       const { rows } = await pool.query(

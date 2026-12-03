@@ -84,6 +84,9 @@
 .lesson-notes { white-space: pre-wrap; line-height: 1.7; color: var(--text); font-size: 13px; }
 .community-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
 .community-grid .community-card { min-width: 0; }
+.community-card-heading { display: flex; min-width: 0; align-items: center; gap: 10px; padding: 0 !important; }
+.community-card-heading > img, .community-card-initial { display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center; border-radius: 11px; object-fit: cover; background: var(--primary-soft); color: var(--primary); font: 800 16px 'Manrope', sans-serif; }
+.community-card-heading > strong { min-width: 0; overflow-wrap: anywhere; }
 .community-create-toggle { width: fit-content; }
 .community-visibility-badge { display: inline-flex; margin-bottom: 7px; padding: 4px 7px; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: 8px; font-weight: 800; text-transform: uppercase; }
 .community-private-notice { display: grid; justify-items: start; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }

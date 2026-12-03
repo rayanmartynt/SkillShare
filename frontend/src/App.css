@@ -78,6 +78,8 @@
 }
 .nav-item:hover { background: var(--bg); color: var(--text); }
 .nav-item.active { background: var(--primary-soft); color: var(--primary); }
+.nav-item.logout-nav-item, .nav-item.logout-nav-item:hover { color: #c1465c; }
+.message-nav-item { position: relative; }
 .nav-badge {
   margin-left: auto;
   min-width: 20px;
@@ -419,6 +421,7 @@
 .auth-form input { width: 100%; height: 40px; border: 1px solid var(--line); border-radius: 8px; outline: 0; background: var(--bg); color: var(--text); padding: 0 11px; font-size: 12px; }
 .auth-form input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent); }
 .auth-submit { width: 100%; height: 42px; border: 0; border-radius: 9px; background: var(--primary); color: white; font-size: 12px; font-weight: 800; }
+.auth-submit.logout-button { background: #c1465c; }
 .auth-submit:disabled { opacity: .65; cursor: wait; }
 .auth-switch { width: 100%; margin-top: 15px; border: 0; background: transparent; color: var(--primary); font-size: 11px; font-weight: 700; }
 .auth-error { color: #d74255; background: #fff0f2; border-radius: 7px; padding: 9px; margin: 0; font-size: 11px; }
@@ -455,7 +458,7 @@
 .person-row strong { font-size:10px;display:block; }
 .person-profile-link { padding:0;border:0;background:transparent;color:var(--text);text-align:left;cursor:pointer; }
 .person-row p { color:var(--muted);font-size:8px;margin:3px 0 0; }
-.person-row button { width:28px;height:28px;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--primary);display:grid;place-items:center; }
+.person-row > button { width:28px;height:28px;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--primary);display:grid;place-items:center; }
 .person-row button.followed { background:var(--primary);color:white;border-color:var(--primary); }
 .mobile-nav { display:none; }
 
@@ -473,6 +476,7 @@
   .brand > span:last-child { display:none; }
   .nav-item { width:44px;justify-content:center;padding:0; }
   .nav-item span,.nav-badge { display:none; }
+  .nav-item > .message-unread-badge { position:absolute;top:-2px;right:-2px;display:grid;min-width:17px;height:17px;margin:0;padding:0 3px;border:2px solid var(--surface);font-size:8px; }
   .profile-mini { width:44px;grid-template-columns:38px;padding:14px 3px 0; }
   .profile-mini span,.profile-mini svg { display:none; }
   .sidebar-footer { width:44px; }
@@ -517,13 +521,15 @@
     position:fixed;bottom:0;left:0;right:0;height:64px;background:var(--surface);border-top:1px solid var(--line);
     display:flex;align-items:center;justify-content:space-around;z-index:30;
   }
-  .mobile-nav button { width:20%;height:54px;border:0;background:transparent;color:var(--muted);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:9px; }
+  .mobile-nav button { position:relative;width:20%;height:54px;border:0;background:transparent;color:var(--muted);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:9px; }
   .mobile-nav button.active { color:var(--primary); }
+  .mobile-unread-badge { position:absolute;top:3px;left:calc(50% + 5px);min-width:16px;height:16px;padding:0 3px;border:2px solid var(--surface);border-radius:10px;background:#c1465c;color:#fff;font-size:8px;font-style:normal;font-weight:800;line-height:12px; }
   .mobile-more-menu { position:fixed; z-index:29; right:12px; bottom:72px; width:min(270px,calc(100vw - 24px)); max-height:calc(100dvh - 92px); overflow:auto; padding:8px; border:1px solid var(--line); border-radius:14px; background:var(--surface); box-shadow:0 14px 42px rgba(27,36,52,.2); }
   .mobile-more-heading { display:flex;align-items:center;justify-content:space-between;padding:6px 8px 10px;color:var(--text);font-size:13px; }
   .mobile-more-heading button { width:32px;height:32px;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:var(--muted); }
   .mobile-more-item { width:100%;min-height:42px;display:flex;align-items:center;gap:12px;padding:0 10px;border:0;border-radius:9px;background:transparent;color:var(--text);text-align:left;font-size:12px; }
   .mobile-more-item:hover,.mobile-more-heading button:hover { background:var(--bg);color:var(--primary); }
+  .mobile-more-item.sign-out,.mobile-more-item.sign-out:hover { color:#c1465c; }
 }
 
 @media (max-width: 720px) {

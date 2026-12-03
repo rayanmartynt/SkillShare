@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Bell, BookOpen, Bookmark, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Compass, CornerUpLeft, GraduationCap, MessageCircle, MessageSquare, MoreHorizontal, Pencil, Search, Send, Settings, Trash2, Users, X } from 'lucide-react'
 import type { AuthUser } from '../services/auth'
@@ -8,7 +8,7 @@ import {
   updateCommunity, updateCommunityMemberRole, type Community, type Post,
 } from '../services/community'
 import {
-  addPostComment, addProjectComment, changePassword, completeLesson, completeLocalTestCheckout, createCourse, createMarketplaceBook, deleteMessage, deleteProject,
+  addPostComment, addProjectComment, changePassword, completeLesson, completeLocalTestCheckout, createCourse, createMarketplaceBook, deleteMessage, deleteNotification, deleteProject,
   editMessage,
   findPeople, getCourseDetails, getDigitalBookDownloadUrl, getLessonDetails, getMarketplaceOrder, getSellerPayoutProfile, getProjectComments, getPostComments,
   listConversations, listCreatedCourses, listMessages, listNotifications, listProjects, listMarketplaceBooks, listMarketplaceOrders, listMyBooks,
@@ -1147,7 +1147,13 @@ export function CommunitiesScreen({ user, onViewProfile, onNeedSignIn }: Props &
             {community.cover_url && <img src={community.cover_url} alt="" />}
             <div>
               <span className={`community-visibility-badge ${community.privacy}`}>{community.privacy}</span>
-              <strong>{community.name}</strong><p>{community.description}</p><small>{community.member_count} members</small>
+              <div className="community-card-heading">
+                {community.logo_url
+                  ? <img src={community.logo_url} alt={`${community.name} profile picture`} />
+                  : <span className="community-card-initial" aria-hidden="true">{community.name.trim().charAt(0).toUpperCase() || 'C'}</span>}
+                <strong>{community.name}</strong>
+              </div>
+              <p>{community.description}</p><small>{community.member_count} members</small>
             </div>
             <div className="feature-actions">
               <button type="button" className="feature-secondary" onClick={() => {
@@ -1318,8 +1324,40 @@ export function CommunitiesScreen({ user, onViewProfile, onNeedSignIn }: Props &
 export function PostCard({ post, user, onViewProfile }: { post: Post; user: AuthUser | null; onViewProfile?: (username: string) => void }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
+  const lastTap = useRef<{ at: number; x: number; y: number } | null>(null)
+
+  async function updateLike(liked: boolean) {
+    try {
+      await setPostLiked(post.id, liked)
+      await queryClient.invalidateQueries({ queryKey: ['posts'] })
+      await queryClient.invalidateQueries({ queryKey: ['community-posts'] })
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Could not update reaction')
+    }
+  }
+
+  function handlePointerUp(event: PointerEvent<HTMLElement>) {
+    if (!user || event.button !== 0 || !(event.target instanceof Element)) {
+      lastTap.current = null
+      return
+    }
+    if (event.target.closest('button, a, input, textarea, select, [contenteditable="true"]')) {
+      lastTap.current = null
+      return
+    }
+
+    const now = Date.now()
+    const previousTap = lastTap.current
+    if (previousTap && now - previousTap.at <= 350 && Math.hypot(event.clientX - previousTap.x, event.clientY - previousTap.y) <= 24) {
+      lastTap.current = null
+      if (!post.is_liked) void updateLike(true)
+      return
+    }
+    lastTap.current = { at: now, x: event.clientX, y: event.clientY }
+  }
+
   return (
-    <article className="post-card feature-post">
+    <article className="post-card feature-post" onPointerUp={handlePointerUp} onPointerCancel={() => { lastTap.current = null }}>
       <div className="post-header">
         {post.author_avatar ? <img src={post.author_avatar} alt="" /> : <span className="avatar-placeholder">{post.author_name.slice(0, 1).toUpperCase()}</span>}
         <div><strong>{onViewProfile
@@ -1328,15 +1366,7 @@ export function PostCard({ post, user, onViewProfile }: { post: Post; user: Auth
       </div>
       <p className="post-copy">{post.content}</p>
       <div className="post-actions">
-        <button className={post.is_liked ? 'liked' : ''} disabled={!user} onClick={async () => {
-          try {
-            await setPostLiked(post.id, !post.is_liked)
-            await queryClient.invalidateQueries({ queryKey: ['posts'] })
-            await queryClient.invalidateQueries({ queryKey: ['community-posts'] })
-          } catch (error) {
-            window.alert(error instanceof Error ? error.message : 'Could not update reaction')
-          }
-        }}>♥ {post.reaction_count}</button>
+        <button className={post.is_liked ? 'liked' : ''} disabled={!user} onClick={() => void updateLike(!post.is_liked)}>♥ {post.reaction_count}</button>
         <button onClick={() => setOpen((value) => !value)}><MessageSquare size={16} /> Comments</button>
       </div>
       {open && <CommentsList postId={post.id} user={user} onViewProfile={onViewProfile} />}
@@ -1516,6 +1546,14 @@ export function NotificationsButton({ user }: Props) {
       window.alert(error instanceof Error ? error.message : 'Could not mark notifications as read')
     }
   }
+  async function clearNotification(id: string) {
+    try {
+      await deleteNotification(id)
+      await queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Could not clear notification')
+    }
+  }
   return <div className="notification-wrap">
     <button className="icon-button notification" aria-label="Notifications" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
       <Bell size={20} />{Boolean(query.data?.unreadCount) && <i />}
@@ -1524,7 +1562,8 @@ export function NotificationsButton({ user }: Props) {
       <div className="notification-heading"><strong>Notifications</strong><button onClick={() => void markAllRead()} disabled={!query.data?.unreadCount}>Mark all read</button></div>
       {!user ? <p>Sign in to view notifications.</p> : query.isLoading ? <p>Loading…</p> : query.error ? <p className="feature-error">{query.error.message}</p> : query.data?.notifications.length
         ? query.data.notifications.map((item: Notification) => <article className={item.read_at ? 'notification-row' : 'notification-row unread'} key={item.id}>
-          <strong>{item.title}</strong><small>{item.actor_name ?? item.body} · {new Date(item.created_at).toLocaleString()}</small>
+          <div className="notification-copy"><strong>{item.title}</strong><small>{item.actor_name ?? item.body} · {new Date(item.created_at).toLocaleString()}</small></div>
+          <button type="button" className="notification-clear" aria-label={`Clear notification: ${item.title}`} title="Clear notification" onClick={() => void clearNotification(item.id)}><X size={14} /></button>
         </article>) : <p>No notifications yet.</p>}
     </section>}
   </div>
