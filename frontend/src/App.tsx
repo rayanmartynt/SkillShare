@@ -13,6 +13,9 @@ import {
 } from 'lucide-react'
 import './App.css'
 import { CourseCover } from './components/CourseCover'
+import { ProfilePicture, ProfilePictureViewer } from './components/ProfilePicture'
+import { CallDialog } from './components/CallDialog'
+import { useDirectCall } from './hooks/useDirectCall'
 import { getCurrentUser, signIn, signOut, signUp, type AuthUser } from './services/auth'
 import { enrollCourse, listCourses, listMyEnrollments } from './services/learning'
 import { findPeople, listConversations, listProjects, startConversation, startMarketplaceCheckout, type PublicProfile } from './services/features'
@@ -61,12 +64,14 @@ function App() {
   const [postError, setPostError] = useState('')
   const [pendingFollowIds, setPendingFollowIds] = useState<string[]>([])
   const [user, setUser] = useState<AuthUser | null>(null)
+  const directCall = useDirectCall(user?.id ?? null)
   const [authOpen, setAuthOpen] = useState(false)
   const [authMode, setAuthMode] = useState<'sign-in' | 'register'>('sign-in')
   const [authBusy, setAuthBusy] = useState(false)
   const [signOutBusy, setSignOutBusy] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authForm, setAuthForm] = useState({ email: '', password: '', fullName: '', username: '' })
+  const [profilePhotoPreview, setProfilePhotoPreview] = useState<{ src: string; alt: string } | null>(null)
   const [enrollingCourse, setEnrollingCourse] = useState('')
   const [openCourseSlug, setOpenCourseSlug] = useState('')
   const [checkoutCourse, setCheckoutCourse] = useState('')
@@ -475,14 +480,17 @@ function App() {
               <NotificationsButton user={user} />
             </Suspense>
             <button className="top-avatar" onClick={() => {
-              if (user) setActiveNav('Profile')
+              if (user?.avatar_url) {
+                setProfilePhotoPreview({ src: user.avatar_url, alt: `${user.full_name}'s profile picture` })
+              } else if (user) setActiveNav('Profile')
               else {
                 setAuthOpen(true)
                 setAuthError('')
               }
-            }} aria-label={user ? 'Your profile' : 'Sign in'}>
+            }} aria-label={user?.avatar_url ? `View ${user.full_name}'s profile picture` : user ? 'Your profile' : 'Sign in'}>
               {user?.avatar_url ? <img src={user.avatar_url} alt="" /> : <span className="avatar-placeholder">{user?.full_name.slice(0, 1).toUpperCase() ?? '?'}</span>}
             </button>
+            {profilePhotoPreview && <ProfilePictureViewer {...profilePhotoPreview} onClose={() => setProfilePhotoPreview(null)} />}
           </div>
         </header>
 
@@ -518,6 +526,7 @@ function App() {
                   onMessage={(profile) => void messageMember(profile)}
                   onBack={() => setActiveNav(profileReturnNav)}
                   onEditProfile={() => setActiveNav('Profile')}
+                  onViewProfile={(username) => openPublicProfile(username)}
                   onNeedSignIn={() => {
                     setAuthMode('sign-in')
                     setAuthError('Sign in to contact this learner.')
@@ -530,6 +539,7 @@ function App() {
                   initialConversationId={pendingConversationId}
                   onViewProfile={openPublicProfile}
                   onMobileChatChange={setMobileChatOpen}
+                  callController={directCall}
                 />
               ) : activeNav === 'Communities' ? (
                 <CommunitiesScreen
@@ -820,7 +830,9 @@ function App() {
               <div className="stats-heading"><h3>People to follow</h3></div>
               {peopleQuery.isLoading ? <p className="rail-empty">Loading profiles…</p> : peopleQuery.error ? <p className="rail-empty">{user ? 'Could not load profiles.' : 'Sign in to discover people.'}</p> : peopleQuery.data?.length ? peopleQuery.data.map((person) => (
                 <div className="person-row" key={person.id}>
-                  {person.avatar_url ? <img src={person.avatar_url} alt="" /> : <span className="avatar-placeholder">{person.full_name.slice(0, 1).toUpperCase()}</span>}
+                  {person.avatar_url
+                    ? <ProfilePicture src={person.avatar_url} alt={`${person.full_name}'s profile picture`} className="person-row-avatar" />
+                    : <span className="avatar-placeholder">{person.full_name.slice(0, 1).toUpperCase()}</span>}
                   <div><button className="person-profile-link" onClick={() => openPublicProfile(person.username)}><strong>{person.full_name}</strong></button><p>{person.headline ?? `@${person.username}`}</p></div>
                   <button aria-label={`Follow ${person.full_name}`} disabled={pendingFollowIds.includes(person.id)} onClick={() => void toggleFollow(person.id, false)}><UserRound size={16} /></button>
                 </div>
@@ -906,6 +918,18 @@ function App() {
           </section>
         </div>
       )}
+      {directCall.call && <CallDialog
+        call={directCall.call}
+        localStream={directCall.localStream}
+        remoteStream={directCall.remoteStream}
+        callError={directCall.callError}
+        muted={directCall.muted}
+        cameraEnabled={directCall.cameraEnabled}
+        onAnswer={() => void directCall.answerCall()}
+        onEnd={directCall.endCall}
+        onToggleMicrophone={directCall.toggleMicrophone}
+        onToggleCamera={directCall.toggleCamera}
+      />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   )

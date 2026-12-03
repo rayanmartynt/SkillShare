@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Bell, BookOpen, Bookmark, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Compass, CornerUpLeft, GraduationCap, MessageCircle, MessageSquare, MoreHorizontal, Pencil, Search, Send, Settings, Trash2, Users, X } from 'lucide-react'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowRight, Bell, BookOpen, Bookmark, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Compass, CornerUpLeft, FileText, GraduationCap, MessageCircle, MessageSquare, MoreHorizontal, Pencil, Phone, PhoneMissed, Plus, Search, Send, Settings, Trash2, Users, Video, X } from 'lucide-react'
 import type { AuthUser } from '../services/auth'
 import {
   createPost, createCommunity, deleteCommunity, joinCommunity, leaveCommunity, listCommunities,
@@ -8,16 +8,18 @@ import {
   updateCommunity, updateCommunityMemberRole, type Community, type Post,
 } from '../services/community'
 import {
-  addPostComment, addProjectComment, changePassword, completeLesson, completeLocalTestCheckout, createCourse, createMarketplaceBook, deleteMessage, deleteNotification, deleteProject,
+  addPostComment, addProjectComment, changePassword, completeLesson, completeLocalTestCheckout, createCourse, createMarketplaceBook, deleteMessage, deleteNotification, deleteProfilePicture, deleteProject,
   editMessage,
   findPeople, getCourseDetails, getDigitalBookDownloadUrl, getLessonDetails, getMarketplaceOrder, getSellerPayoutProfile, getProjectComments, getPostComments,
   hideMarketplaceOrder, listConversations, listCreatedCourses, listMessages, listNotifications, listProjects, listMarketplaceBooks, listMarketplaceOrders, listMyBooks,
-  getPublicProfile, markNotificationsRead, publishCourse, saveProfile, saveProject, saveSellerPayoutProfile, sendMessage, startMarketplaceCheckout,
-  startConversation, submitLessonExercises, uploadDigitalBook, uploadCourseVideo, uploadImage,
+  getPublicProfile, listProfileConnections, markNotificationsRead, publishCourse, saveProfile, saveProject, saveSellerPayoutProfile, sendMessage, startMarketplaceCheckout,
+  startConversation, submitLessonExercises, uploadDigitalBook, uploadCourseVideo, uploadImage, uploadMessageAttachment,
   type ChatMessage, type Comment, type Conversation, type MarketplaceBook, type Notification, type Project, type PublicProfile,
 } from '../services/features'
 import { listCourses, listRoadmaps, type LearningRoadmap } from '../services/learning'
 import { CourseCover } from './CourseCover'
+import { ProfilePicture } from './ProfilePicture'
+import type { DirectCallController } from '../hooks/useDirectCall'
 import './FeatureScreens.css'
 
 type Props = { user: AuthUser | null }
@@ -1163,37 +1165,19 @@ export function CommunitiesScreen({ user, onViewProfile, onNeedSignIn }: Props &
       {communitiesQuery.isLoading ? <p className="catalog-state">Loading communities…</p> : communitiesQuery.error
         ? <p className="feature-error">{communitiesQuery.error.message}</p>
         : <div className="community-grid">{communitiesQuery.data?.map((community) => (
-          <article className="community-card" key={community.id}>
-            {community.cover_url && <img src={community.cover_url} alt="" />}
-            <div>
+          <article className="community-card community-card-compact" key={community.id}>
+            <button type="button" className="community-card-trigger" aria-label={`View ${community.name} community profile`} onClick={() => {
+              setMembershipError('')
+              setCommunityEditError('')
+              setCommunityDraft(null)
+              setProfileCommunityId(community.id)
+            }}>
+              {community.logo_url
+                ? <img className="community-card-avatar" src={community.logo_url} alt="" />
+                : <span className="community-card-initial" aria-hidden="true">{community.name.trim().charAt(0).toUpperCase() || 'C'}</span>}
+              <strong className="community-card-name">{community.name}</strong>
               <span className={`community-visibility-badge ${community.privacy}`}>{community.privacy}</span>
-              <div className="community-card-heading">
-                {community.logo_url
-                  ? <img src={community.logo_url} alt={`${community.name} profile picture`} />
-                  : <span className="community-card-initial" aria-hidden="true">{community.name.trim().charAt(0).toUpperCase() || 'C'}</span>}
-                <strong>{community.name}</strong>
-              </div>
-              <p>{community.description}</p><small>{community.member_count} members</small>
-            </div>
-            <div className="feature-actions">
-              <button type="button" className="feature-secondary" onClick={() => {
-                setMembershipError('')
-                setCommunityEditError('')
-                setCommunityDraft(null)
-                setProfileCommunityId(community.id)
-              }}>View profile</button>
-              <button type="button" className="feature-secondary" onClick={() => setSelectedId((current) => current === community.id ? '' : community.id)}>{selectedId === community.id ? 'Hide posts' : 'View posts'}</button>
-            </div>
-            {community.owner_id === user?.id && <label className="feature-checkbox community-setting">
-              <input type="checkbox" checked={community.posts_require_approval ?? false} onChange={async (event) => {
-                try {
-                  await updateCommunity(community.id, { postsRequireApproval: event.target.checked })
-                  await queryClient.invalidateQueries({ queryKey: ['communities'] })
-                } catch (updateError) {
-                  setError(updateError instanceof Error ? updateError.message : 'Could not update moderation setting')
-                }
-              }} /> Require approval for posts
-            </label>}
+            </button>
           </article>
         ))}</div>}
       {selectedId && <section className="feature-panel">
@@ -1228,16 +1212,19 @@ export function CommunitiesScreen({ user, onViewProfile, onNeedSignIn }: Props &
               <div><strong>{onViewProfile ? <button type="button" className="text-link" onClick={() => onViewProfile(member.username)}>{member.full_name}</button> : member.full_name}</strong><small>@{member.username} · {member.role}</small></div>
               {selectedCommunity.owner_id === user?.id && member.role !== 'owner' && <label className="member-role-control">
                 Role
-                <select value={member.role} onChange={(event) => {
-                  const role = event.target.value
-                  if (role === 'admin' || role === 'moderator' || role === 'member') {
-                    void changeMemberRole(member.user_id, role)
-                  }
-                }}>
-                  <option value="member">Member</option>
-                  <option value="moderator">Moderator</option>
-                  <option value="admin">Admin</option>
-                </select>
+                <span className="member-role-select">
+                  <select value={member.role} onChange={(event) => {
+                    const role = event.target.value
+                    if (role === 'admin' || role === 'moderator' || role === 'member') {
+                      void changeMemberRole(member.user_id, role)
+                    }
+                  }}>
+                    <option value="member">Member</option>
+                    <option value="moderator">Moderator</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                  <ChevronDown size={15} aria-hidden="true" />
+                </span>
               </label>}
             </article>)}
         </section>}
@@ -1351,6 +1338,7 @@ export function PostCard({ post, user, onViewProfile }: { post: Post; user: Auth
       await setPostLiked(post.id, liked)
       await queryClient.invalidateQueries({ queryKey: ['posts'] })
       await queryClient.invalidateQueries({ queryKey: ['community-posts'] })
+      await queryClient.invalidateQueries({ queryKey: ['public-profile'] })
     } catch (error) {
       window.alert(error instanceof Error ? error.message : 'Could not update reaction')
     }
@@ -1379,12 +1367,17 @@ export function PostCard({ post, user, onViewProfile }: { post: Post; user: Auth
   return (
     <article className="post-card feature-post" onPointerUp={handlePointerUp} onPointerCancel={() => { lastTap.current = null }}>
       <div className="post-header">
-        {post.author_avatar ? <img src={post.author_avatar} alt="" /> : <span className="avatar-placeholder">{post.author_name.slice(0, 1).toUpperCase()}</span>}
+        {post.author_avatar
+          ? <ProfilePicture src={post.author_avatar} alt={`${post.author_name}'s profile picture`} />
+          : <span className="avatar-placeholder">{post.author_name.slice(0, 1).toUpperCase()}</span>}
         <div><strong>{onViewProfile
           ? <button type="button" className="post-author-link" onClick={() => onViewProfile(post.author_username)}>{post.author_name}</button>
           : post.author_name}</strong><span>@{post.author_username} · {new Date(post.created_at).toLocaleString()}</span></div>
       </div>
       <p className="post-copy">{post.content}</p>
+      {post.media_urls.length > 0 && <div className="feature-post-media">
+        {post.media_urls.map((url, index) => <img key={`${url}-${index}`} src={url} alt={`Post attachment ${index + 1}`} />)}
+      </div>}
       <div className="post-actions">
         <button className={post.is_liked ? 'liked' : ''} disabled={!user} onClick={() => void updateLike(!post.is_liked)}>♥ {post.reaction_count}</button>
         <button onClick={() => setOpen((value) => !value)}><MessageSquare size={16} /> Comments</button>
@@ -1597,11 +1590,11 @@ export function ProfileScreen({ user, onUpdated, onOpenPortfolio }: { user: Auth
   const [avatarUrl, setAvatarUrl] = useState(user.avatar_url ?? '')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [busyAction, setBusyAction] = useState<'save' | 'delete' | null>(null)
 
   async function updateProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setBusy(true)
+    setBusyAction('save')
     setError('')
     setNotice('')
     try {
@@ -1611,7 +1604,23 @@ export function ProfileScreen({ user, onUpdated, onOpenPortfolio }: { user: Auth
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not save profile')
     } finally {
-      setBusy(false)
+      setBusyAction(null)
+    }
+  }
+
+  async function removeProfilePicture() {
+    setBusyAction('delete')
+    setError('')
+    setNotice('')
+    try {
+      await deleteProfilePicture()
+      setAvatarUrl('')
+      onUpdated({ ...user, avatar_url: null })
+      setNotice('Profile picture deleted.')
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Could not delete profile picture')
+    } finally {
+      setBusyAction(null)
     }
   }
 
@@ -1624,7 +1633,7 @@ export function ProfileScreen({ user, onUpdated, onOpenPortfolio }: { user: Auth
       <div><h2>Public profile</h2><p>Manage how you appear to other learners. Your profile photo is visible beside your posts and messages.</p></div>
       <div className="profile-photo-editor">
         {avatarUrl
-          ? <img src={avatarUrl} alt="Profile photo preview" />
+          ? <ProfilePicture src={avatarUrl} alt="Your profile picture" imageClassName="profile-photo-preview" />
           : <span className="avatar-placeholder">{fullName.trim().charAt(0).toUpperCase() || '?'}</span>}
         <span><strong>Profile photo</strong><small>Upload a square photo or use the initials shown until you add one.</small></span>
       </div>
@@ -1633,30 +1642,45 @@ export function ProfileScreen({ user, onUpdated, onOpenPortfolio }: { user: Auth
       <label className="feature-field">Headline<input maxLength={160} value={headline} onChange={(event) => setHeadline(event.target.value)} /></label>
       <label className="feature-field">About you<textarea maxLength={2000} value={bio} onChange={(event) => setBio(event.target.value)} /></label>
       <ImageUpload value={avatarUrl} onChange={setAvatarUrl} label="Upload profile photo" />
-      {avatarUrl && <button type="button" className="feature-secondary" onClick={() => setAvatarUrl('')}>Remove profile photo</button>}
-      <button className="feature-primary" disabled={busy}>{busy ? 'Saving…' : 'Save profile'}</button>
+      {avatarUrl && <button type="button" className="feature-secondary danger-text" disabled={busyAction !== null} onClick={() => void removeProfilePicture()}><Trash2 size={14} />{busyAction === 'delete' ? 'Deleting…' : 'Delete profile picture'}</button>}
+      <button className="feature-primary" disabled={busyAction !== null}>{busyAction === 'save' ? 'Saving…' : 'Save profile'}</button>
     </form>
     {notice && <p className="feature-success"><Check size={16} />{notice}</p>}
     {error && <p className="feature-error" role="alert">{error}</p>}
   </div>
 }
 
-export function PublicProfileScreen({ username, viewer, onMessage, onBack, onEditProfile, onNeedSignIn }: {
+export function PublicProfileScreen({ username, viewer, onMessage, onBack, onEditProfile, onNeedSignIn, onViewProfile }: {
   username: string
   viewer: AuthUser | null
   onMessage: (profile: PublicProfile) => void
   onBack: () => void
   onEditProfile: () => void
   onNeedSignIn: () => void
+  onViewProfile: (username: string) => void
 }) {
   const queryClient = useQueryClient()
   const [followBusy, setFollowBusy] = useState(false)
   const [followError, setFollowError] = useState('')
+  const [connectionList, setConnectionList] = useState<'followers' | 'following' | null>(null)
   const profileQuery = useQuery({
     queryKey: ['public-profile', username],
     queryFn: () => getPublicProfile(username),
     enabled: Boolean(username),
     retry: false,
+  })
+  const connectionsQuery = useInfiniteQuery({
+    queryKey: ['profile-connections', username, connectionList],
+    queryFn: ({ pageParam }) => {
+      if (!connectionList) throw new Error('Choose a connection list first')
+      return listProfileConnections(username, connectionList, pageParam)
+    },
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, pages) => {
+      const loaded = pages.reduce((total, page) => total + page.people.length, 0)
+      return loaded < lastPage.total ? loaded : undefined
+    },
+    enabled: connectionList !== null,
   })
 
   if (profileQuery.isLoading) return <p className="catalog-state" role="status">Loading public profile…</p>
@@ -1678,6 +1702,7 @@ export function PublicProfileScreen({ username, viewer, onMessage, onBack, onEdi
       await setFollowed(profileId, !isFollowing)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['public-profile', username] }),
+        queryClient.invalidateQueries({ queryKey: ['profile-connections', username] }),
         queryClient.invalidateQueries({ queryKey: ['suggested-people'] }),
       ])
     } catch (followFailure) {
@@ -1693,7 +1718,7 @@ export function PublicProfileScreen({ username, viewer, onMessage, onBack, onEdi
     </button>
     <section className="feature-panel public-profile-hero">
       {profile.avatar_url
-        ? <img className="public-profile-avatar" src={profile.avatar_url} alt={`${profile.full_name}'s profile`} />
+        ? <ProfilePicture src={profile.avatar_url} alt={`${profile.full_name}'s profile picture`} className="public-profile-avatar-trigger" imageClassName="public-profile-avatar" />
         : <span className="public-profile-avatar avatar-placeholder">{profile.full_name.trim().charAt(0).toUpperCase() || '?'}</span>}
       <div className="public-profile-intro">
         <p className="eyebrow">@{profile.username} · {profile.role}</p>
@@ -1702,8 +1727,8 @@ export function PublicProfileScreen({ username, viewer, onMessage, onBack, onEdi
         <div className="public-profile-stats">
           <span><strong>{profile.post_count}</strong> posts</span>
           <span><strong>{profile.level}</strong> level</span>
-          <span><strong>{profile.follower_count}</strong> followers</span>
-          <span><strong>{profile.following_count}</strong> following</span>
+          <button type="button" onClick={() => setConnectionList('followers')}><strong>{profile.follower_count}</strong> followers</button>
+          <button type="button" onClick={() => setConnectionList('following')}><strong>{profile.following_count}</strong> following</button>
         </div>
       </div>
       <div className="public-profile-actions">
@@ -1726,9 +1751,39 @@ export function PublicProfileScreen({ username, viewer, onMessage, onBack, onEdi
       </div>
     </section>
     {followError && <p className="feature-error" role="alert">{followError}</p>}
+    {connectionList && <section className="feature-panel public-profile-connections" aria-label={`${connectionList} list`}>
+      <div className="public-profile-section-heading">
+        <h2>{connectionList === 'followers' ? 'Followers' : 'Following'}</h2>
+        <button type="button" className="feature-secondary" onClick={() => setConnectionList(null)}>Close</button>
+      </div>
+      {connectionsQuery.isLoading && <p>Loading {connectionList}…</p>}
+      {connectionsQuery.error && <p className="feature-error" role="alert">{connectionsQuery.error.message}</p>}
+      <div className="public-profile-connection-list">
+        {connectionsQuery.data?.pages.flatMap((page) => page.people).map((person) => (
+          <div className="public-profile-connection" key={person.id}>
+            {person.avatar_url
+              ? <ProfilePicture src={person.avatar_url} alt={`${person.full_name}'s profile picture`} className="public-profile-connection-avatar" />
+              : <span className="public-profile-connection-avatar">{person.full_name.trim().charAt(0).toUpperCase() || '?'}</span>}
+            <button type="button" className="public-profile-connection-open" onClick={() => onViewProfile(person.username)}>
+              <span className="public-profile-connection-copy"><strong>{person.full_name}</strong><small>@{person.username}</small></span>
+            </button>
+          </div>
+        ))}
+      </div>
+      {!connectionsQuery.isLoading && !connectionsQuery.error && !connectionsQuery.data?.pages.some((page) => page.people.length) && <p className="rail-empty">No {connectionList} yet.</p>}
+      {connectionsQuery.hasNextPage && <button type="button" className="feature-secondary" disabled={connectionsQuery.isFetchingNextPage} onClick={() => void connectionsQuery.fetchNextPage()}>
+        {connectionsQuery.isFetchingNextPage ? 'Loading…' : 'Load more'}
+      </button>}
+    </section>}
     {profile.bio && <section className="feature-panel public-profile-about">
       <h3>About</h3><p>{profile.bio}</p>
     </section>}
+    <section className="feature-panel public-profile-posts">
+      <div className="public-profile-section-heading"><h2>Posts</h2><small>{profile.post_count} public posts</small></div>
+      {profile.posts.length
+        ? profile.posts.map((post) => <PostCard key={post.id} post={post} user={viewer} onViewProfile={onViewProfile} />)
+        : <p className="rail-empty">{isOwnProfile ? 'You have not shared any public posts yet.' : 'No public posts yet.'}</p>}
+    </section>
     <section className="feature-panel">
       <div><h2>Portfolio</h2><p>{isOwnProfile ? 'Your public project showcase.' : `${profile.full_name}'s published projects and work samples.`}</p></div>
       {profile.projects.length
@@ -1917,16 +1972,32 @@ function formatConversationTime(value: string) {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' })
 }
 
-export function MessagesScreen({ user, initialConversationId, onViewProfile, onMobileChatChange }: Props & {
+function formatAttachmentSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB']
+  let size = bytes / 1024
+  let unitIndex = 0
+  while (size >= 1024 && unitIndex < units.length - 1) {
+    size /= 1024
+    unitIndex += 1
+  }
+  return `${size.toFixed(size < 10 ? 1 : 0)} ${units[unitIndex]}`
+}
+
+export function MessagesScreen({ user, initialConversationId, onViewProfile, onMobileChatChange, callController }: Props & {
   initialConversationId?: string
   onViewProfile?: (username: string) => void
   onMobileChatChange?: (open: boolean) => void
+  callController: DirectCallController
 }) {
   const queryClient = useQueryClient()
+  const directCall = callController
   const [search, setSearch] = useState('')
   const [conversationFilter, setConversationFilter] = useState<'all' | 'unread'>('all')
   const [selectedId, setSelectedId] = useState(initialConversationId ?? '')
   const [draft, setDraft] = useState('')
+  const [pendingAttachment, setPendingAttachment] = useState<{ file: File; attachmentId: string | null } | null>(null)
+  const attachmentInput = useRef<HTMLInputElement>(null)
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null)
   const [contextMessageId, setContextMessageId] = useState<string | null>(null)
   const [contextMenuOpenedAt, setContextMenuOpenedAt] = useState(0)
@@ -1973,22 +2044,35 @@ export function MessagesScreen({ user, initialConversationId, onViewProfile, onM
     try {
       const result = await startConversation(personId)
       await queryClient.invalidateQueries({ queryKey: ['conversations'] })
-      setSelectedId(result.conversationId)
+      selectConversation(result.conversationId)
       setSearch('')
     } catch (startError) {
       setError(startError instanceof Error ? startError.message : 'Could not start conversation')
     }
   }
 
+  function selectConversation(conversationId: string) {
+    setPendingAttachment(null)
+    setSelectedId(conversationId)
+  }
+
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!user || !selected || !draft.trim()) return
+    if (!user || !selected || (!draft.trim() && !pendingAttachment)) return
     setBusy(true)
     setError('')
     try {
-      await sendMessage(selectedId, draft.trim(), replyTarget?.id ?? null)
+      let attachmentId = pendingAttachment?.attachmentId ?? null
+      if (pendingAttachment && !attachmentId) {
+        const result = await uploadMessageAttachment(selectedId, pendingAttachment.file)
+        attachmentId = result.attachment.id
+        setPendingAttachment({ ...pendingAttachment, attachmentId })
+      }
+      await sendMessage(selectedId, draft.trim(), replyTarget?.id ?? null, attachmentId)
       setDraft('')
       setReplyTarget(null)
+      setPendingAttachment(null)
+      if (attachmentInput.current) attachmentInput.current.value = ''
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['messages', selectedId] }),
         queryClient.invalidateQueries({ queryKey: ['conversations', user.id] }),
@@ -2060,58 +2144,108 @@ export function MessagesScreen({ user, initialConversationId, onViewProfile, onM
       <div className="conversation-list">
         {conversationsQuery.isLoading && <small>Loading conversations…</small>}
         {conversationsQuery.error && <small className="feature-error">{conversationsQuery.error.message}</small>}
-        {visibleConversations.map((conversation: Conversation) => <button
-          type="button"
+        {visibleConversations.map((conversation: Conversation) => <div
           className={selectedId === conversation.id ? 'conversation-row selected' : 'conversation-row'}
           key={conversation.id}
-          onClick={() => setSelectedId(conversation.id)}
         >
-          <span className="conversation-avatar">
-            {conversation.avatar_url
-              ? <img src={conversation.avatar_url} alt="" />
-              : <span>{conversation.full_name.trim().charAt(0).toUpperCase() || '?'}</span>}
-          </span>
-          <span className="conversation-row-copy">
+          {conversation.avatar_url
+            ? <ProfilePicture src={conversation.avatar_url} alt={`${conversation.full_name}'s profile picture`} className="conversation-avatar" />
+            : <span className="conversation-avatar">{conversation.full_name.trim().charAt(0).toUpperCase() || '?'}</span>}
+          <button type="button" className="conversation-row-open" aria-label={`Open conversation with ${conversation.full_name}`} onClick={() => selectConversation(conversation.id)}>
+            <span className="conversation-row-copy">
             <span className="conversation-row-heading"><strong>{conversation.full_name}</strong><time>{conversation.last_message ? formatConversationTime(conversation.last_message.created_at) : ''}</time></span>
             <span className="conversation-row-preview">{conversation.last_message
-              ? `${conversation.last_message.sender_id === user.id ? 'You: ' : ''}${conversation.last_message.deleted_at ? 'This message was deleted' : conversation.last_message.content}`
+              ? `${conversation.last_message.sender_id === user.id ? 'You: ' : ''}${conversation.last_message.deleted_at ? 'This message was deleted' : conversation.last_message.content || conversation.last_message.attachment_name || ''}`
               : `@${conversation.username}`}</span>
-          </span>
+            </span>
+          </button>
           {conversation.unread_count > 0 && <span className="conversation-unread">{conversation.unread_count}</span>}
-        </button>)}
+        </div>)}
         {!conversationsQuery.isLoading && !visibleConversations.length && <small>{conversationFilter === 'unread' ? 'No unread conversations.' : 'No conversations yet.'}</small>}
       </div>
     </aside>
     <section className="conversation-content">
       {!selected ? <p className="conversation-empty">Select a conversation or find a person to start one.</p> : <>
         <header className="conversation-header">
-          <button type="button" className="mobile-chat-back" aria-label="Back to chats" onClick={() => setSelectedId('')}><ChevronLeft size={22} /></button>
-          <span className="conversation-avatar conversation-header-avatar">
-            {selected.avatar_url
-              ? <img src={selected.avatar_url} alt="" />
-              : <span>{selected.full_name.trim().charAt(0).toUpperCase() || '?'}</span>}
-          </span>
+          <button type="button" className="mobile-chat-back" aria-label="Back to chats" onClick={() => selectConversation('')}><ChevronLeft size={22} /></button>
+          {selected.avatar_url
+            ? <ProfilePicture src={selected.avatar_url} alt={`${selected.full_name}'s profile picture`} className="conversation-avatar conversation-header-avatar" />
+            : <span className="conversation-avatar conversation-header-avatar">{selected.full_name.trim().charAt(0).toUpperCase() || '?'}</span>}
           <div className="conversation-header-copy"><h2>{selected.full_name}</h2><small>@{selected.username}</small></div>
+          <div className="conversation-call-actions">
+            <button type="button" aria-label={`Start audio call with ${selected.full_name}`} title="Audio call" disabled={Boolean(directCall.call)} onClick={() => void directCall.startCall(selected.id, selected.other_user_id, selected.full_name, selected.avatar_url, 'audio')}>
+              <Phone size={17} aria-hidden="true" />
+            </button>
+            <button type="button" aria-label={`Start video call with ${selected.full_name}`} title="Video call" disabled={Boolean(directCall.call)} onClick={() => void directCall.startCall(selected.id, selected.other_user_id, selected.full_name, selected.avatar_url, 'video')}>
+              <Video size={17} aria-hidden="true" />
+            </button>
+          </div>
           {onViewProfile && <button type="button" className="conversation-header-profile" aria-label={`View ${selected.full_name}'s profile`} title="View profile" onClick={() => onViewProfile(selected.username)}><Users size={19} /></button>}
         </header>
+        {directCall.callError && <p className="call-inline-error" role="alert">{directCall.callError}<button type="button" onClick={directCall.clearCallError} aria-label="Dismiss call error"><X size={14} /></button></p>}
         <div className="message-list" aria-live="polite">
           {messagesQuery.isLoading && <p>Loading messages…</p>}
           {messagesQuery.error && <p className="feature-error">{messagesQuery.error.message}</p>}
           {messagesQuery.data?.map((message: ChatMessage) => {
             const ownMessage = message.sender_id === user.id
             const isDeleted = Boolean(message.deleted_at)
+            const isCallRecord = message.message_kind === 'missed_call'
             const isRead = Boolean(message.recipient_read_at && Date.parse(message.recipient_read_at) >= Date.parse(message.created_at))
             const messageAgeAtMenu = contextMenuOpenedAt - Date.parse(message.created_at)
             const withinEditWindow = messageAgeAtMenu >= 0 && messageAgeAtMenu <= 5 * 60 * 1000
             return <article
-              className={`${ownMessage ? 'chat-bubble own' : 'chat-bubble'}${isDeleted ? ' deleted' : ''}`}
+              className={isCallRecord ? `chat-call-bubble${ownMessage ? ' own' : ''}${isDeleted ? ' deleted' : ''}` : `${ownMessage ? 'chat-bubble own' : 'chat-bubble'}${isDeleted ? ' deleted' : ''}`}
               key={message.id}
               onContextMenu={(event) => {
+                if (isCallRecord) return
                 event.preventDefault()
                 setContextMenuOpenedAt(Date.now())
                 setContextMessageId(message.id)
               }}
             >
+              {isCallRecord ? isDeleted
+                ? <p>This message was deleted</p>
+                : <>
+                  <button
+                    className="chat-call-card"
+                    type="button"
+                    disabled={Boolean(directCall.call)}
+                    aria-label={`${ownMessage ? 'Call again' : 'Call back'} ${selected.full_name} by ${message.call_media_type ?? 'audio'} call`}
+                    onClick={() => void directCall.startCall(
+                      selected.id,
+                      selected.other_user_id,
+                      selected.full_name,
+                      selected.avatar_url,
+                      message.call_media_type ?? 'audio',
+                    )}
+                  >
+                    <span className="chat-call-icon">
+                      {message.call_media_type === 'video' ? <Video size={22} aria-hidden="true" /> : <PhoneMissed size={22} aria-hidden="true" />}
+                    </span>
+                    <span className="chat-call-copy">
+                      <strong>{ownMessage
+                        ? `${message.call_media_type === 'video' ? 'Video' : 'Voice'} call · No answer`
+                        : `Missed ${message.call_media_type === 'video' ? 'video' : 'voice'} call`}</strong>
+                      <span className="chat-call-action">{ownMessage ? 'Call again' : 'Tap to call back'}</span>
+                    </span>
+                    <time>{new Date(message.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-message-menu-trigger"
+                    aria-label="Missed call message options"
+                    aria-expanded={contextMessageId === message.id}
+                    onClick={() => {
+                      setContextMenuOpenedAt(Date.now())
+                      setContextMessageId((current) => current === message.id ? null : message.id)
+                    }}
+                  ><MoreHorizontal size={15} /></button>
+                  {contextMessageId === message.id && <div className="chat-message-menu" role="menu">
+                    <button role="menuitem" className="danger-text" disabled={busy} onClick={() => void removeMessage(message, 'me')}><Trash2 size={14} /> Delete for me</button>
+                    {ownMessage && <button role="menuitem" className="danger-text" disabled={busy} onClick={() => void removeMessage(message, 'everyone')}><Trash2 size={14} /> Delete for everyone</button>}
+                  </div>}
+                </>
+                : <>
               {message.reply_to_id && <div className="chat-reply-preview">
                 <strong>{message.reply_to_sender_id === user.id ? 'You' : selected.full_name}</strong>
                 <span>{message.reply_to_content || 'Message unavailable'}</span>
@@ -2122,7 +2256,17 @@ export function MessagesScreen({ user, initialConversationId, onViewProfile, onM
                   <button type="button" disabled={busy || !messageEditDraft.trim()} onClick={() => void saveMessageEdit(message)}>Save</button>
                   <button type="button" disabled={busy} onClick={() => { setEditingMessageId(null); setMessageEditDraft('') }}>Cancel</button>
                 </div>
-              </div> : <p>{isDeleted ? 'This message was deleted' : message.content}</p>}
+              </div> : isDeleted ? <p>This message was deleted</p> : <>
+                {message.content && <p>{message.content}</p>}
+                {message.attachment_id && message.attachment_url && message.attachment_type?.startsWith('image/') && <a className="chat-image-attachment" href={message.attachment_url} target="_blank" rel="noreferrer">
+                  <img src={message.attachment_url} alt={message.attachment_name ?? 'Image attachment'} loading="lazy" />
+                </a>}
+                {message.attachment_id && message.attachment_url && message.attachment_type?.startsWith('video/') && <video className="chat-video-attachment" src={message.attachment_url} controls preload="metadata" />}
+                {message.attachment_id && message.attachment_url && !message.attachment_type?.startsWith('image/') && !message.attachment_type?.startsWith('video/') && <a className="chat-file-attachment" href={message.attachment_url} target="_blank" rel="noreferrer">
+                  <FileText size={20} aria-hidden="true" />
+                  <span><strong>{message.attachment_name ?? 'Download attachment'}</strong><small>{message.attachment_type?.toUpperCase().replace('APPLICATION/', '')} · {formatAttachmentSize(message.attachment_size ?? 0)}</small></span>
+                </a>}
+              </>}
               <small>{isDeleted ? '' : <>{new Date(message.created_at).toLocaleString()}{message.edited_at && ' · edited'}
                 {ownMessage && <span
                   className={`chat-message-status${isRead ? ' read' : ''}`}
@@ -2144,7 +2288,7 @@ export function MessagesScreen({ user, initialConversationId, onViewProfile, onM
               ><MoreHorizontal size={15} /></button>}
               {contextMessageId === message.id && <div className="chat-message-menu" role="menu">
                 {!isDeleted && <button role="menuitem" onClick={() => { setReplyTarget(message); setContextMessageId(null) }}><CornerUpLeft size={14} /> Reply</button>}
-                {ownMessage && !isDeleted && <button role="menuitem" disabled={!withinEditWindow || busy} onClick={() => {
+                {ownMessage && !isDeleted && Boolean(message.content) && <button role="menuitem" disabled={!withinEditWindow || busy} onClick={() => {
                   setEditingMessageId(message.id)
                   setMessageEditDraft(message.content)
                   setContextMessageId(null)
@@ -2152,22 +2296,49 @@ export function MessagesScreen({ user, initialConversationId, onViewProfile, onM
                 <button role="menuitem" className="danger-text" disabled={busy} onClick={() => void removeMessage(message, 'me')}><Trash2 size={14} /> Delete for me</button>
                 {ownMessage && !isDeleted && <button role="menuitem" className="danger-text" disabled={busy} onClick={() => void removeMessage(message, 'everyone')}><Trash2 size={14} /> Delete for everyone</button>}
               </div>}
+              </>}
             </article>
           })}
           {!messagesQuery.isLoading && messagesQuery.data?.length === 0 && <p>No messages yet. Say hello!</p>}
         </div>
         {replyTarget && <div className="chat-reply-composer">
-          <div><strong>Replying to {replyTarget.sender_id === user.id ? 'yourself' : selected.full_name}</strong><span>{replyTarget.content}</span></div>
+          <div><strong>Replying to {replyTarget.sender_id === user.id ? 'yourself' : selected.full_name}</strong><span>{replyTarget.content || replyTarget.attachment_name || 'Attachment'}</span></div>
           <button type="button" aria-label="Cancel reply" onClick={() => setReplyTarget(null)}><X size={15} /></button>
         </div>}
+        {pendingAttachment && <div className="chat-attachment-pending">
+          <FileText size={16} aria-hidden="true" />
+          <span>{pendingAttachment.file.name}</span>
+          <button type="button" aria-label="Remove attachment" disabled={busy} onClick={() => {
+            setPendingAttachment(null)
+            if (attachmentInput.current) attachmentInput.current.value = ''
+          }}><X size={14} /></button>
+        </div>}
         <form className="feature-comment-form" onSubmit={(event) => void send(event)}>
-          <textarea required maxLength={3000} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+          <input
+            ref={attachmentInput}
+            className="chat-attachment-input"
+            type="file"
+            accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx"
+            aria-label="Choose an attachment"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0]
+              if (file) {
+                setError('')
+                setPendingAttachment({ file, attachmentId: null })
+              }
+              event.currentTarget.value = ''
+            }}
+          />
+          <button className="message-attach-button" type="button" disabled={busy} onClick={() => attachmentInput.current?.click()} aria-label="Attach a file" title="Attach a photo, video, PDF, or DOCX">
+            <Plus size={21} aria-hidden="true" />
+          </button>
+          <textarea maxLength={3000} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault()
               event.currentTarget.form?.requestSubmit()
             }
           }} placeholder={`Message ${selected.full_name}…`} />
-          <button className="feature-primary message-send-button" type="submit" disabled={busy || !draft.trim()} aria-label={busy ? 'Sending message' : 'Send message'} title={busy ? 'Sending message' : 'Send message'}>
+          <button className="feature-primary message-send-button" type="submit" disabled={busy || (!draft.trim() && !pendingAttachment)} aria-label={busy ? 'Sending message' : pendingAttachment && !draft.trim() ? 'Send attachment' : 'Send message'} title={busy ? 'Sending message' : 'Send message'}>
             <Send size={18} aria-hidden="true" />
           </button>
         </form>
