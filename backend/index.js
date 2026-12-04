@@ -188,6 +188,78 @@ io.use((socket, next) => {
   return next()
 })
 
+const activeCalls = new Map()
+const activeCallByUser = new Map()
+
+async function recordMissedCall(call) {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const label = call.mediaType === 'video' ? 'Missed video call' : 'Missed voice call'
+    const { rows } = await client.query(
+      `INSERT INTO messages (
+         conversation_id, sender_id, content, ciphertext, ciphertext_algorithm,
+         message_kind, call_media_type, call_id
+       )
+       SELECT $1, $2, $3, '', 'PLAINTEXT', 'missed_call', $4, $5
+       WHERE EXISTS (
+         SELECT 1 FROM direct_conversation_pairs WHERE conversation_id = $1
+       )
+       AND EXISTS (
+         SELECT 1 FROM conversation_members
+         WHERE conversation_id = $1 AND user_id = $2
+       )
+       AND EXISTS (
+         SELECT 1 FROM conversation_members
+         WHERE conversation_id = $1 AND user_id = $6
+       )
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
+      [call.conversationId, call.callerId, label, call.mediaType, call.callId, call.calleeId],
+    )
+    if (!rows[0]) {
+      await client.query('COMMIT')
+      return false
+    }
+    await client.query(
+      `INSERT INTO notifications (user_id, actor_id, kind, title, body, resource_type, resource_id)
+       VALUES ($1, $2, 'message', 'Missed call', $3, 'messages', $4)`,
+      [call.calleeId, call.callerId, label, call.conversationId],
+    )
+    await client.query('COMMIT')
+    return true
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+function finishCall(callId, reason) {
+  const call = activeCalls.get(callId)
+  if (!call) return
+  clearTimeout(call.timeout)
+  activeCalls.delete(callId)
+  if (activeCallByUser.get(call.callerId) === callId) activeCallByUser.delete(call.callerId)
+  if (activeCallByUser.get(call.calleeId) === callId) activeCallByUser.delete(call.calleeId)
+  const event = { callId, reason }
+  if (reason === 'missed') {
+    void recordMissedCall(call).then(() => {
+      io.to(`user:${call.callerId}`).emit('call:ended', event)
+      io.to(`user:${call.calleeId}`).emit('call:ended', event)
+    }).catch((error) => {
+      console.error('Could not save missed call', error)
+      const failure = { callId, message: 'Could not save missed call history.' }
+      io.to(`user:${call.callerId}`).emit('call:error', failure)
+      io.to(`user:${call.calleeId}`).emit('call:error', failure)
+    })
+    return
+  }
+  io.to(`user:${call.callerId}`).emit('call:ended', event)
+  io.to(`user:${call.calleeId}`).emit('call:ended', event)
+}
+
 io.on('connection', (socket) => {
   if (socket.data.userId) {
     socket.join(`user:${socket.data.userId}`)
@@ -209,6 +281,141 @@ io.on('connection', (socket) => {
       socket.once('disconnect', () => clearTimeout(sessionTimer))
     }
   }
+  const authenticatedUserId = socket.data.userId
+  socket.on('call:invite', async (payload) => {
+    const parsed = z.object({
+      callId: z.string().uuid(),
+      conversationId: z.string().uuid(),
+      recipientId: z.string().uuid(),
+      mediaType: z.enum(['audio', 'video']),
+      offer: z.object({ type: z.literal('offer'), sdp: z.string().min(1).max(200000) }).strict(),
+    }).strict().safeParse(payload)
+    if (!authenticatedUserId) {
+      socket.emit('call:error', { callId: parsed.success ? parsed.data.callId : null, message: 'Sign in to make a call.' })
+      return
+    }
+    if (!parsed.success || parsed.data.recipientId === authenticatedUserId) {
+      socket.emit('call:error', { callId: parsed.success ? parsed.data.callId : null, message: 'Invalid call request.' })
+      return
+    }
+    const { callId, conversationId, recipientId, mediaType, offer } = parsed.data
+    if (activeCallByUser.has(authenticatedUserId) || activeCallByUser.has(recipientId)) {
+      socket.emit('call:error', { callId, message: 'One of you is already on a call.' })
+      return
+    }
+    try {
+      const { rows } = await pool.query(
+        `SELECT caller.username, caller.full_name, caller.avatar_url
+         FROM direct_conversation_pairs pair
+         JOIN profiles caller ON caller.user_id = $2
+         WHERE pair.conversation_id = $1
+           AND pair.user_low = LEAST($2::uuid, $3::uuid)
+           AND pair.user_high = GREATEST($2::uuid, $3::uuid)`,
+        [conversationId, authenticatedUserId, recipientId],
+      )
+      if (!rows[0]) {
+        socket.emit('call:error', { callId, message: 'Calls are only available between people in a direct conversation.' })
+        return
+      }
+      const call = {
+        callId,
+        callerId: authenticatedUserId,
+        calleeId: recipientId,
+        conversationId,
+        mediaType,
+        status: 'ringing',
+        timeout: null,
+      }
+      if (!io.sockets.adapter.rooms.get(`user:${recipientId}`)?.size) {
+        try {
+          await recordMissedCall(call)
+          socket.emit('call:ended', { callId, reason: 'missed' })
+        } catch (error) {
+          console.error('Could not save missed call', error)
+          socket.emit('call:error', { callId, message: 'Could not save missed call history.' })
+        }
+        return
+      }
+      if (activeCallByUser.has(authenticatedUserId) || activeCallByUser.has(recipientId)) {
+        socket.emit('call:error', { callId, message: 'One of you is already on a call.' })
+        return
+      }
+      activeCalls.set(callId, call)
+      activeCallByUser.set(authenticatedUserId, callId)
+      activeCallByUser.set(recipientId, callId)
+      call.timeout = setTimeout(() => finishCall(callId, 'missed'), 45000)
+      io.to(`user:${recipientId}`).emit('call:incoming', {
+        callId,
+        conversationId,
+        mediaType,
+        fromUserId: authenticatedUserId,
+        fromName: rows[0].full_name,
+        fromUsername: rows[0].username,
+        fromAvatar: rows[0].avatar_url,
+        offer,
+      })
+      socket.emit('call:ringing', { callId })
+    } catch (error) {
+      console.error('Could not start call', error)
+      socket.emit('call:error', { callId, message: 'Could not start the call.' })
+    }
+  })
+
+  socket.on('call:accept', async (payload) => {
+    const parsed = z.object({
+      callId: z.string().uuid(),
+      answer: z.object({ type: z.literal('answer'), sdp: z.string().min(1).max(200000) }).strict(),
+    }).strict().safeParse(payload)
+    if (!authenticatedUserId || !parsed.success) {
+      socket.emit('call:error', { callId: null, message: 'Invalid call response.' })
+      return
+    }
+    const call = activeCalls.get(parsed.data.callId)
+    if (!call || call.calleeId !== authenticatedUserId || call.status !== 'ringing') {
+      socket.emit('call:error', { callId: parsed.data.callId, message: 'This call is no longer available.' })
+      return
+    }
+    clearTimeout(call.timeout)
+    call.status = 'connecting'
+    io.to(`user:${call.callerId}`).emit('call:accepted', { callId: call.callId, answer: parsed.data.answer })
+  })
+
+  socket.on('call:ice', (payload) => {
+    const parsed = z.object({
+      callId: z.string().uuid(),
+      candidate: z.object({
+        candidate: z.string().max(8192),
+        sdpMid: z.string().nullable().optional(),
+        sdpMLineIndex: z.number().int().nullable().optional(),
+        usernameFragment: z.string().nullable().optional(),
+      }).strict(),
+    }).strict().safeParse(payload)
+    if (!authenticatedUserId || !parsed.success) return
+    const call = activeCalls.get(parsed.data.callId)
+    if (!call || ![call.callerId, call.calleeId].includes(authenticatedUserId)) return
+    const recipientId = authenticatedUserId === call.callerId ? call.calleeId : call.callerId
+    io.to(`user:${recipientId}`).emit('call:ice', parsed.data)
+  })
+
+  socket.on('call:end', (payload) => {
+    const parsed = z.object({ callId: z.string().uuid() }).strict().safeParse(payload)
+    if (!authenticatedUserId || !parsed.success) return
+    const call = activeCalls.get(parsed.data.callId)
+    if (!call || ![call.callerId, call.calleeId].includes(authenticatedUserId)) return
+    const reason = call.status === 'ringing'
+      ? authenticatedUserId === call.calleeId ? 'declined' : 'cancelled'
+      : 'ended'
+    finishCall(call.callId, reason)
+  })
+
+  socket.on('disconnect', () => {
+    if (!authenticatedUserId) return
+    for (const [callId, call] of activeCalls) {
+      if (call.callerId === authenticatedUserId || call.calleeId === authenticatedUserId) {
+        finishCall(callId, call.status === 'ringing' ? 'missed' : 'disconnected')
+      }
+    }
+  })
   socket.emit('realtime:ready', { connected: true })
 })
 

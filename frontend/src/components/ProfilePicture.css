@@ -1,0 +1,6 @@
+.profile-picture-trigger { display: inline-grid; flex: 0 0 auto; place-items: center; padding: 0; border: 0; background: transparent; color: inherit; line-height: 0; cursor: zoom-in; }
+.profile-picture-trigger:focus-visible { outline: 3px solid color-mix(in srgb, var(--primary) 55%, transparent); outline-offset: 3px; }
+.profile-picture-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px; background: rgba(8, 10, 18, .88); cursor: zoom-out; }
+.profile-picture-enlarged { display: block; max-width: min(90vw, 1100px); max-height: 86vh; border-radius: 12px; object-fit: contain; box-shadow: 0 20px 70px rgba(0, 0, 0, .45); cursor: default; }
+.profile-picture-close { position: absolute; top: 20px; right: 20px; display: grid; width: 42px; height: 42px; place-items: center; border: 1px solid rgba(255, 255, 255, .25); border-radius: 50%; background: rgba(255, 255, 255, .12); color: white; cursor: pointer; }
+.profile-picture-close:hover { background: rgba(255, 255, 255, .22); }

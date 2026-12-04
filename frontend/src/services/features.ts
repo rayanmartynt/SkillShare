@@ -1,4 +1,5 @@
 import type { Course } from './learning'
+import type { Post } from './community'
 
 export type Project = {
   id: string
@@ -50,6 +51,21 @@ export type ChatMessage = {
   reply_to_id?: string | null
   reply_to_content?: string | null
   reply_to_sender_id?: string | null
+  message_kind?: 'text' | 'missed_call'
+  call_media_type?: 'audio' | 'video' | null
+  call_id?: string | null
+  attachment_id?: string | null
+  attachment_name?: string | null
+  attachment_type?: string | null
+  attachment_size?: number | null
+  attachment_url?: string | null
+}
+
+export type MessageAttachment = {
+  id: string
+  name: string
+  contentType: string
+  size: number
 }
 
 export type PublicProfile = {
@@ -78,6 +94,14 @@ export type PublicProfile = {
     live_url: string | null
     created_at: string
   }[]
+  posts: Post[]
+}
+
+export type ProfileConnection = {
+  id: string
+  username: string
+  full_name: string
+  avatar_url: string | null
 }
 
 export type Comment = {
@@ -187,6 +211,26 @@ export async function uploadDigitalBook(file: File) {
   return uploadMediaFile<{ id: string; fileName: string }>('/books/files', file, file.type)
 }
 
+export async function uploadMessageAttachment(conversationId: string, file: File) {
+  const isVideo = ['video/mp4', 'video/webm'].includes(file.type)
+  const isImage = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(file.type)
+  const isDocument = [
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ].includes(file.type)
+  if (!isVideo && !isImage && !isDocument) {
+    throw new Error('Choose an image, MP4/WebM video, PDF, or DOCX file')
+  }
+  const maxSize = isVideo ? 100 * 1024 * 1024 : isImage ? 10 * 1024 * 1024 : 25 * 1024 * 1024
+  const maxSizeLabel = isVideo ? '100' : isImage ? '10' : '25'
+  if (file.size > maxSize) throw new Error(`Attachment must be ${maxSizeLabel} MB or smaller`)
+  return uploadMediaFile<{ attachment: MessageAttachment }>(
+    `/conversations/${encodeURIComponent(conversationId)}/attachments`,
+    file,
+    file.type,
+  )
+}
+
 export async function listCreatedCourses() {
   const result = await request<{ courses: (Course & { status: string })[] }>('/me/courses')
   return result.courses
@@ -254,6 +298,10 @@ export async function startMarketplaceCheckout(productType: 'course' | 'book', p
 export async function listMarketplaceOrders() {
   const result = await request<{ orders: MarketplaceOrder[] }>('/me/marketplace/orders')
   return result.orders
+}
+
+export async function hideMarketplaceOrder(orderId: string) {
+  return request<void>(`/me/marketplace/orders/${encodeURIComponent(orderId)}`, { method: 'DELETE' })
 }
 
 export async function getMarketplaceOrder(orderId: string) {
@@ -341,6 +389,10 @@ export async function markNotificationsRead(ids?: string[]) {
   })
 }
 
+export async function deleteNotification(id: string) {
+  return request<void>(`/me/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 export async function uploadImage(file: File) {
   const response = await fetch('/api/uploads/images', {
     method: 'POST',
@@ -413,6 +465,10 @@ export async function saveProfile(input: {
   })
 }
 
+export async function deleteProfilePicture() {
+  return request<void>('/me/profile/avatar', { method: 'DELETE' })
+}
+
 export async function changePassword(currentPassword: string, newPassword: string) {
   return request<void>('/me/password', {
     method: 'PUT',
@@ -432,6 +488,12 @@ export async function getPublicProfile(username: string) {
   return result.profile
 }
 
+export async function listProfileConnections(username: string, direction: 'followers' | 'following', offset: number) {
+  return request<{ people: ProfileConnection[]; total: number }>(
+    `/people/${encodeURIComponent(username)}/${direction}?limit=20&offset=${offset}`,
+  )
+}
+
 export async function listConversations() {
   const result = await request<{ conversations: Conversation[] }>('/me/conversations')
   return result.conversations
@@ -449,10 +511,15 @@ export async function listMessages(conversationId: string) {
   return result.messages
 }
 
-export async function sendMessage(conversationId: string, content: string, replyToId: string | null = null) {
+export async function sendMessage(
+  conversationId: string,
+  content: string,
+  replyToId: string | null = null,
+  attachmentId: string | null = null,
+) {
   return request<{ message: ChatMessage }>(`/conversations/${conversationId}/messages`, {
     method: 'POST',
-    body: JSON.stringify({ content, replyToId }),
+    body: JSON.stringify({ content, replyToId, attachmentId }),
   })
 }
 

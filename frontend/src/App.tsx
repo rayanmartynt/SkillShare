@@ -7,15 +7,18 @@ import {
 import { motion } from 'framer-motion'
 import {
   BookOpen, ChevronRight, CircleHelp, Compass, Flame,
-  FolderKanban, GraduationCap, Home, LayoutList,
+  FolderKanban, GraduationCap, Home, LayoutList, LogOut,
   MessageCircle, Search, Settings,
   Trophy, UserRound, Users, X
 } from 'lucide-react'
 import './App.css'
 import { CourseCover } from './components/CourseCover'
+import { ProfilePicture, ProfilePictureViewer } from './components/ProfilePicture'
+import { CallDialog } from './components/CallDialog'
+import { useDirectCall } from './hooks/useDirectCall'
 import { getCurrentUser, signIn, signOut, signUp, type AuthUser } from './services/auth'
 import { enrollCourse, listCourses, listMyEnrollments } from './services/learning'
-import { findPeople, listProjects, startConversation, startMarketplaceCheckout, type PublicProfile } from './services/features'
+import { findPeople, listConversations, listProjects, startConversation, startMarketplaceCheckout, type PublicProfile } from './services/features'
 
 const AccountSettings = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.AccountSettings })))
 const CommunitiesScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.CommunitiesScreen })))
@@ -61,11 +64,14 @@ function App() {
   const [postError, setPostError] = useState('')
   const [pendingFollowIds, setPendingFollowIds] = useState<string[]>([])
   const [user, setUser] = useState<AuthUser | null>(null)
+  const directCall = useDirectCall(user?.id ?? null)
   const [authOpen, setAuthOpen] = useState(false)
   const [authMode, setAuthMode] = useState<'sign-in' | 'register'>('sign-in')
   const [authBusy, setAuthBusy] = useState(false)
+  const [signOutBusy, setSignOutBusy] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authForm, setAuthForm] = useState({ email: '', password: '', fullName: '', username: '' })
+  const [profilePhotoPreview, setProfilePhotoPreview] = useState<{ src: string; alt: string } | null>(null)
   const [enrollingCourse, setEnrollingCourse] = useState('')
   const [openCourseSlug, setOpenCourseSlug] = useState('')
   const [checkoutCourse, setCheckoutCourse] = useState('')
@@ -99,6 +105,14 @@ function App() {
     queryFn: listCommunities,
     retry: false,
   })
+  const conversationsQuery = useQuery({
+    queryKey: ['conversations', user?.id],
+    queryFn: listConversations,
+    enabled: Boolean(user),
+    retry: false,
+  })
+  const unreadMessageCount = conversationsQuery.data?.reduce((total, conversation) => total + conversation.unread_count, 0) ?? 0
+  const unreadMessageLabel = unreadMessageCount > 99 ? '99+' : String(unreadMessageCount)
   const postsQuery = useQuery({
     queryKey: ['posts', user?.id],
     queryFn: listPosts,
@@ -239,15 +253,21 @@ function App() {
   }
 
   async function handleSignOut() {
+    if (signOutBusy) return
+    setSignOutBusy(true)
     try {
       await signOut()
       queryClient.clear()
       setUser(null)
       setAuthOpen(false)
+      setActiveNav('Home')
       setToast('You have signed out')
       window.setTimeout(() => setToast(''), 2600)
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'Could not sign out')
+      setToast(error instanceof Error ? error.message : 'Could not sign out')
+      window.setTimeout(() => setToast(''), 3500)
+    } finally {
+      setSignOutBusy(false)
     }
   }
 
@@ -402,11 +422,13 @@ function App() {
           {navItems.map((item) => (
             <button
               key={item.label}
-              className={activeNav === item.label ? 'nav-item active' : 'nav-item'}
+              className={`${activeNav === item.label ? 'nav-item active' : 'nav-item'}${item.label === 'Messages' ? ' message-nav-item' : ''}`}
+              aria-label={item.label === 'Messages' && unreadMessageCount > 0 ? `Messages, ${unreadMessageCount} unread` : undefined}
               onClick={() => setActiveNav(item.label)}
             >
               <item.icon size={20} strokeWidth={1.9} />
               <span>{item.label}</span>
+              {item.label === 'Messages' && unreadMessageCount > 0 && <span className="nav-badge message-unread-badge" aria-hidden="true">{unreadMessageLabel}</span>}
             </button>
           ))}
         </nav>
@@ -415,6 +437,7 @@ function App() {
           <button className="nav-item" onClick={() => setActiveNav('Settings')}><Settings size={20} /><span>Settings</span></button>
           <button className="nav-item" onClick={() => setActiveNav('Profile')}><UserRound size={20} /><span>Profile</span></button>
           <button className="nav-item" onClick={() => setActiveNav('Help & Support')}><CircleHelp size={20} /><span>Help & Support</span></button>
+          {user && <button className="nav-item logout-nav-item" aria-label="Sign out" disabled={signOutBusy} onClick={() => void handleSignOut()}><LogOut size={20} /><span>{signOutBusy ? 'Signing out…' : 'Sign out'}</span></button>}
         </div>
       </aside>
 
@@ -457,14 +480,17 @@ function App() {
               <NotificationsButton user={user} />
             </Suspense>
             <button className="top-avatar" onClick={() => {
-              if (user) setActiveNav('Profile')
+              if (user?.avatar_url) {
+                setProfilePhotoPreview({ src: user.avatar_url, alt: `${user.full_name}'s profile picture` })
+              } else if (user) setActiveNav('Profile')
               else {
                 setAuthOpen(true)
                 setAuthError('')
               }
-            }} aria-label={user ? 'Your profile' : 'Sign in'}>
+            }} aria-label={user?.avatar_url ? `View ${user.full_name}'s profile picture` : user ? 'Your profile' : 'Sign in'}>
               {user?.avatar_url ? <img src={user.avatar_url} alt="" /> : <span className="avatar-placeholder">{user?.full_name.slice(0, 1).toUpperCase() ?? '?'}</span>}
             </button>
+            {profilePhotoPreview && <ProfilePictureViewer {...profilePhotoPreview} onClose={() => setProfilePhotoPreview(null)} />}
           </div>
         </header>
 
@@ -500,6 +526,7 @@ function App() {
                   onMessage={(profile) => void messageMember(profile)}
                   onBack={() => setActiveNav(profileReturnNav)}
                   onEditProfile={() => setActiveNav('Profile')}
+                  onViewProfile={(username) => openPublicProfile(username)}
                   onNeedSignIn={() => {
                     setAuthMode('sign-in')
                     setAuthError('Sign in to contact this learner.')
@@ -512,6 +539,7 @@ function App() {
                   initialConversationId={pendingConversationId}
                   onViewProfile={openPublicProfile}
                   onMobileChatChange={setMobileChatOpen}
+                  callController={directCall}
                 />
               ) : activeNav === 'Communities' ? (
                 <CommunitiesScreen
@@ -802,7 +830,9 @@ function App() {
               <div className="stats-heading"><h3>People to follow</h3></div>
               {peopleQuery.isLoading ? <p className="rail-empty">Loading profiles…</p> : peopleQuery.error ? <p className="rail-empty">{user ? 'Could not load profiles.' : 'Sign in to discover people.'}</p> : peopleQuery.data?.length ? peopleQuery.data.map((person) => (
                 <div className="person-row" key={person.id}>
-                  {person.avatar_url ? <img src={person.avatar_url} alt="" /> : <span className="avatar-placeholder">{person.full_name.slice(0, 1).toUpperCase()}</span>}
+                  {person.avatar_url
+                    ? <ProfilePicture src={person.avatar_url} alt={`${person.full_name}'s profile picture`} className="person-row-avatar" />
+                    : <span className="avatar-placeholder">{person.full_name.slice(0, 1).toUpperCase()}</span>}
                   <div><button className="person-profile-link" onClick={() => openPublicProfile(person.username)}><strong>{person.full_name}</strong></button><p>{person.headline ?? `@${person.username}`}</p></div>
                   <button aria-label={`Follow ${person.full_name}`} disabled={pendingFollowIds.includes(person.id)} onClick={() => void toggleFollow(person.id, false)}><UserRound size={16} /></button>
                 </div>
@@ -819,10 +849,13 @@ function App() {
         <button className={activeNav === 'Home' ? 'active' : ''} onClick={() => setActiveNav('Home')}><Home size={20} /><span>Home</span></button>
         <button className={activeNav === 'Explore' ? 'active' : ''} onClick={() => setActiveNav('Explore')}><Compass size={20} /><span>Explore</span></button>
         <button className={activeNav === 'My Learning' ? 'active' : ''} onClick={() => setActiveNav('My Learning')}><GraduationCap size={20} /><span>Learn</span></button>
-        <button className={activeNav === 'Messages' ? 'active' : ''} onClick={() => setActiveNav('Messages')}><MessageCircle size={20} /><span>Messages</span></button>
+        <button className={activeNav === 'Messages' ? 'active' : ''} aria-label={unreadMessageCount > 0 ? `Messages, ${unreadMessageCount} unread` : 'Messages'} onClick={() => setActiveNav('Messages')}><MessageCircle size={20} /><span>Messages</span>{unreadMessageCount > 0 && <i className="mobile-unread-badge" aria-hidden="true">{unreadMessageLabel}</i>}</button>
         <button className={mobileMoreOpen ? 'active' : ''} aria-expanded={mobileMoreOpen} onClick={() => setMobileMoreOpen((open) => !open)}><LayoutList size={20} /><span>More</span></button>
       </nav>
-      {mobileMoreOpen && <Suspense fallback={null}><MobileMoreMenu onClose={() => setMobileMoreOpen(false)} onNavigate={(label) => {
+      {mobileMoreOpen && <Suspense fallback={null}><MobileMoreMenu user={Boolean(user)} onSignOut={() => {
+        setMobileMoreOpen(false)
+        void handleSignOut()
+      }} onClose={() => setMobileMoreOpen(false)} onNavigate={(label) => {
         setActiveNav(label)
         setMobileMoreOpen(false)
       }} /></Suspense>}
@@ -855,7 +888,7 @@ function App() {
                   setAuthOpen(false)
                   setActiveNav('Settings')
                 }}>Manage account settings</button>
-                <button className="auth-submit" onClick={handleSignOut}>Sign out</button>
+                <button className="auth-submit logout-button" disabled={signOutBusy} onClick={() => void handleSignOut()}>{signOutBusy ? 'Signing out…' : 'Sign out'}</button>
               </>
             ) : (
               <>
@@ -885,6 +918,18 @@ function App() {
           </section>
         </div>
       )}
+      {directCall.call && <CallDialog
+        call={directCall.call}
+        localStream={directCall.localStream}
+        remoteStream={directCall.remoteStream}
+        callError={directCall.callError}
+        muted={directCall.muted}
+        cameraEnabled={directCall.cameraEnabled}
+        onAnswer={() => void directCall.answerCall()}
+        onEnd={directCall.endCall}
+        onToggleMicrophone={directCall.toggleMicrophone}
+        onToggleCamera={directCall.toggleCamera}
+      />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   )

@@ -12,11 +12,20 @@ const uploadsDirectory = fileURLToPath(new URL('./uploads/', import.meta.url))
 const privateMediaDirectory = fileURLToPath(new URL('./private-media/', import.meta.url))
 const bookFilesDirectory = join(privateMediaDirectory, 'books')
 const videoFilesDirectory = join(privateMediaDirectory, 'videos')
+const messageFilesDirectory = join(privateMediaDirectory, 'messages')
 const imageTypes = new Map([
   ['image/jpeg', { extension: 'jpg', matches: (bytes) => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff }],
   ['image/png', { extension: 'png', matches: (bytes) => bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) }],
   ['image/gif', { extension: 'gif', matches: (bytes) => ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString()) }],
   ['image/webp', { extension: 'webp', matches: (bytes) => bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP' }],
+])
+const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const messageAttachmentTypes = new Map([
+  ...imageTypes,
+  ['video/mp4', { extension: 'mp4', matches: (bytes) => bytes.length >= 12 && bytes.subarray(4, 8).toString() === 'ftyp' }],
+  ['video/webm', { extension: 'webm', matches: (bytes) => bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) }],
+  ['application/pdf', { extension: 'pdf', matches: (bytes) => bytes.subarray(0, 5).toString() === '%PDF-' }],
+  [docxType, { extension: 'docx', matches: (bytes) => bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) }],
 ])
 const uuidSchema = z.string().uuid()
 const currencyCode = process.env.MONIME_CURRENCY ?? 'SLE'
@@ -138,6 +147,12 @@ function verifyMonimeWebhook(request) {
 }
 
 function streamPrivateFile(response, file, directory, { attachment = false } = {}) {
+  const originalName = String(file.original_name ?? 'download')
+    .replace(/[\u0000-\u001f\u007f/\\"]/g, '_')
+    .slice(0, 180) || 'download'
+  const fallbackName = originalName.replace(/[^\x20-\x7e]/g, '_')
+  const encodedName = encodeURIComponent(originalName)
+    .replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
   const range = response.req.headers.range
   let start = 0
   let end = Number(file.file_size) - 1
@@ -163,7 +178,7 @@ function streamPrivateFile(response, file, directory, { attachment = false } = {
     'Accept-Ranges': 'bytes',
     'Content-Length': String(end - start + 1),
     'Content-Type': file.content_type,
-    'Content-Disposition': `${attachment ? 'attachment' : 'inline'}; filename="${file.original_name.replace(/["\\\r\n]/g, '_')}"`,
+    'Content-Disposition': `${attachment ? 'attachment' : 'inline'}; filename="${fallbackName}"; filename*=UTF-8''${encodedName}`,
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, no-store',
   })
@@ -183,7 +198,7 @@ function safeOriginalFileName(header, fallback) {
   } catch {
     name = fallback
   }
-  return name.replace(/[/\\\r\n"]/g, '_').slice(0, 180) || fallback
+  return name.replace(/[\u0000-\u001f\u007f/\\"]/g, '_').slice(0, 180) || fallback
 }
 
 export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
@@ -259,6 +274,61 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
+  router.post('/conversations/:id/attachments', requireUser, express.raw({ type: [...messageAttachmentTypes.keys()], limit: '100mb' }), async (request, response) => {
+    const conversationId = uuidSchema.safeParse(request.params.id)
+    if (!conversationId.success) return response.status(400).json({ error: 'Invalid conversation ID' })
+    if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
+      return response.status(400).json({ error: 'Choose an image, video, PDF, or DOCX file' })
+    }
+
+    const contentType = request.get('content-type')?.split(';')[0] ?? ''
+    const fileType = messageAttachmentTypes.get(contentType)
+    if (!fileType?.matches(request.body)) return response.status(415).json({ error: 'File contents do not match a supported attachment type' })
+    const maxFileSize = contentType.startsWith('video/') ? 100 * 1024 * 1024
+      : contentType.startsWith('image/') ? 10 * 1024 * 1024
+        : 25 * 1024 * 1024
+    if (request.body.length > maxFileSize) {
+      return response.status(413).json({ error: `Attachment must be ${contentType.startsWith('video/') ? '100' : contentType.startsWith('image/') ? '10' : '25'} MB or smaller` })
+    }
+
+    try {
+      const { rows: members } = await pool.query(
+        `SELECT 1 FROM conversation_members member
+         JOIN direct_conversation_pairs pair ON pair.conversation_id = member.conversation_id
+         WHERE member.conversation_id = $1 AND member.user_id = $2`,
+        [conversationId.data, request.userId],
+      )
+      if (!members[0]) return response.status(404).json({ error: 'Conversation not found' })
+
+      await mkdir(messageFilesDirectory, { recursive: true })
+      const id = randomUUID()
+      const storageKey = `${id}.${fileType.extension}`
+      const originalName = safeOriginalFileName(request.get('x-file-name'), `attachment.${fileType.extension}`)
+      const path = join(messageFilesDirectory, storageKey)
+      await writeFile(path, request.body, { flag: 'wx' })
+      try {
+        await pool.query(
+          `INSERT INTO message_attachments (id, conversation_id, sender_id, storage_key, original_name, content_type, file_size)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [id, conversationId.data, request.userId, storageKey, originalName, contentType, request.body.length],
+        )
+      } catch (error) {
+        await unlink(path)
+        throw error
+      }
+      return response.status(201).json({
+        attachment: {
+          id,
+          name: originalName,
+          contentType,
+          size: request.body.length,
+        },
+      })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not upload message attachment')
+    }
+  })
+
   router.get('/people/suggested', requireUser, async (request, response) => {
     try {
       const { rows } = await pool.query(
@@ -309,7 +379,11 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
                  LEFT JOIN communities community ON community.id = post.community_id
                  WHERE post.author_id = profile.user_id
                    AND post.moderation_status = 'approved'
-                   AND (post.community_id IS NULL OR community.privacy = 'public')) AS post_count,
+                   AND (post.community_id IS NULL OR community.privacy = 'public'
+                     OR EXISTS (
+                       SELECT 1 FROM community_members community_member
+                       WHERE community_member.community_id = post.community_id AND community_member.user_id = $2::uuid
+                     ))) AS post_count,
                 EXISTS (
                   SELECT 1 FROM follows
                   WHERE follower_id = $2 AND following_id = profile.user_id
@@ -336,11 +410,68 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          ORDER BY created_at DESC LIMIT 50`,
         [profile.id],
       )
-      return response.json({ profile: { ...profile, projects } })
+      const { rows: posts } = await pool.query(
+        `SELECT post.id, post.content, post.media_urls, post.created_at,
+                author.username AS author_username, author.full_name AS author_name,
+                author.avatar_url AS author_avatar,
+                count(DISTINCT reaction.user_id)::int AS reaction_count,
+                COALESCE(bool_or(reaction.user_id = $2::uuid), false) AS is_liked
+         FROM posts post
+         JOIN profiles author ON author.user_id = post.author_id
+         LEFT JOIN communities community ON community.id = post.community_id
+         LEFT JOIN post_reactions reaction ON reaction.post_id = post.id
+         WHERE post.author_id = $1
+           AND post.moderation_status = 'approved'
+           AND (post.community_id IS NULL OR community.privacy = 'public'
+             OR EXISTS (
+               SELECT 1 FROM community_members community_member
+               WHERE community_member.community_id = post.community_id AND community_member.user_id = $2::uuid
+             ))
+         GROUP BY post.id, author.username, author.full_name, author.avatar_url
+         ORDER BY post.created_at DESC LIMIT 50`,
+        [profile.id, viewerId],
+      )
+      return response.json({ profile: { ...profile, projects, posts } })
     } catch (error) {
       return errorResponse(response, error, 'Could not load public profile')
     }
   })
+
+  const listProfileConnections = async (request, response, direction) => {
+    const username = z.string().trim().toLowerCase().regex(/^[a-z0-9_]{3,30}$/).safeParse(request.params.username)
+    if (!username.success) return response.status(400).json({ error: 'Invalid username' })
+    const pagination = z.object({
+      limit: z.coerce.number().int().min(1).max(50).default(20),
+      offset: z.coerce.number().int().min(0).max(1000000).default(0),
+    }).safeParse(request.query)
+    if (!pagination.success) return response.status(400).json({ error: 'Invalid pagination values' })
+
+    const targetColumn = direction === 'followers' ? 'following_id' : 'follower_id'
+    const personColumn = direction === 'followers' ? 'follower_id' : 'following_id'
+    try {
+      const { rows: profiles } = await pool.query('SELECT user_id FROM profiles WHERE username = $1', [username.data])
+      if (!profiles[0]) return response.status(404).json({ error: 'Profile not found' })
+      const profileId = profiles[0].user_id
+      const [{ rows: people }, { rows: counts }] = await Promise.all([
+        pool.query(
+          `SELECT person.user_id AS id, person.username, person.full_name, person.avatar_url
+           FROM follows connection
+           JOIN profiles person ON person.user_id = connection.${personColumn}
+           WHERE connection.${targetColumn} = $1
+           ORDER BY person.full_name, person.username
+           LIMIT $2 OFFSET $3`,
+          [profileId, pagination.data.limit, pagination.data.offset],
+        ),
+        pool.query(`SELECT count(*)::int AS total FROM follows WHERE ${targetColumn} = $1`, [profileId]),
+      ])
+      return response.json({ people, total: counts[0].total })
+    } catch (error) {
+      return errorResponse(response, error, `Could not load profile ${direction}`)
+    }
+  }
+
+  router.get('/people/:username/followers', (request, response) => listProfileConnections(request, response, 'followers'))
+  router.get('/people/:username/following', (request, response) => listProfileConnections(request, response, 'following'))
 
   router.get('/roadmaps', async (_request, response) => {
     try {
@@ -390,6 +521,19 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     } catch (error) {
       if (error.code === '23505') return response.status(409).json({ error: 'That username is already taken' })
       return errorResponse(response, error, 'Could not update profile')
+    }
+  })
+
+  router.delete('/me/profile/avatar', requireUser, async (request, response) => {
+    try {
+      const { rows } = await pool.query(
+        'UPDATE profiles SET avatar_url = NULL, updated_at = now() WHERE user_id = $1 RETURNING user_id',
+        [request.userId],
+      )
+      if (!rows[0]) return response.status(404).json({ error: 'Profile not found' })
+      return response.status(204).end()
+    } catch (error) {
+      return errorResponse(response, error, 'Could not delete profile photo')
     }
   })
 
@@ -610,7 +754,11 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          LEFT JOIN marketplace_books book ON book.id = order_row.book_id
          JOIN profiles buyer_side ON buyer_side.user_id = order_row.buyer_id
          JOIN profiles seller_side ON seller_side.user_id = order_row.seller_id
-         WHERE order_row.buyer_id = $1 OR order_row.seller_id = $1
+         WHERE (order_row.buyer_id = $1 OR order_row.seller_id = $1)
+           AND NOT EXISTS (
+             SELECT 1 FROM marketplace_order_hidden_for hidden
+             WHERE hidden.order_id = order_row.id AND hidden.user_id = $1
+           )
          ORDER BY order_row.created_at DESC
          LIMIT 100`,
         [request.userId],
@@ -618,6 +766,25 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
       return response.json({ orders: rows })
     } catch (error) {
       return errorResponse(response, error, 'Could not load marketplace orders')
+    }
+  })
+
+  router.delete('/me/marketplace/orders/:id', requireUser, async (request, response) => {
+    const id = uuidSchema.safeParse(request.params.id)
+    if (!id.success) return response.status(400).json({ error: 'Invalid order ID' })
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO marketplace_order_hidden_for (order_id, user_id)
+         SELECT id, $2 FROM marketplace_orders
+         WHERE id = $1 AND product_type = 'book' AND (buyer_id = $2 OR seller_id = $2)
+         ON CONFLICT (order_id, user_id) DO UPDATE SET hidden_at = now()
+         RETURNING order_id`,
+        [id.data, request.userId],
+      )
+      if (!rows[0]) return response.status(404).json({ error: 'Book order not found' })
+      return response.status(204).end()
+    } catch (error) {
+      return errorResponse(response, error, 'Could not hide book order')
     }
   })
 
@@ -1715,6 +1882,21 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
+  router.delete('/me/notifications/:id', requireUser, async (request, response) => {
+    const id = uuidSchema.safeParse(request.params.id)
+    if (!id.success) return response.status(400).json({ error: 'Invalid notification ID' })
+    try {
+      const { rowCount } = await pool.query(
+        'DELETE FROM notifications WHERE id = $1 AND user_id = $2',
+        [id.data, request.userId],
+      )
+      if (!rowCount) return response.status(404).json({ error: 'Notification not found' })
+      return response.status(204).end()
+    } catch (error) {
+      return errorResponse(response, error, 'Could not clear notification')
+    }
+  })
+
   router.get('/me/conversations', requireUser, async (request, response) => {
     try {
       const { rows } = await pool.query(
@@ -1725,9 +1907,20 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
                    'content', CASE WHEN m.deleted_at IS NOT NULL THEN 'This message was deleted' ELSE m.content END,
                    'sender_id', m.sender_id, 'created_at', m.created_at,
                    'edited_at', m.edited_at, 'deleted_at', m.deleted_at,
-                   'reply_to_id', m.reply_to_id
+                   'reply_to_id', m.reply_to_id,
+                   'message_kind', m.message_kind,
+                   'call_media_type', m.call_media_type,
+                   'call_id', m.call_id,
+                   'attachment_id', attachment.id,
+                   'attachment_name', attachment.original_name,
+                   'attachment_type', attachment.content_type,
+                   'attachment_size', attachment.file_size,
+                   'attachment_url', CASE WHEN attachment.id IS NOT NULL
+                     THEN '/api/conversations/' || c.id::text || '/attachments/' || attachment.id::text
+                     ELSE NULL END
                  )
                  FROM messages m
+                 LEFT JOIN message_attachments attachment ON attachment.message_id = m.id
                  WHERE m.conversation_id = c.id
                    AND NOT EXISTS (
                      SELECT 1 FROM message_hidden_for hidden
@@ -1846,6 +2039,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
         `SELECT m.id, m.sender_id,
                 CASE WHEN m.deleted_at IS NOT NULL THEN '' ELSE m.content END AS content,
                 m.created_at, m.edited_at, m.deleted_at, m.reply_to_id, m.delivered_at,
+                m.message_kind, m.call_media_type, m.call_id,
                 recipient.last_read_at AS recipient_read_at,
                 CASE
                   WHEN replied.deleted_at IS NOT NULL THEN 'Message deleted'
@@ -1853,13 +2047,22 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
                     SELECT 1 FROM message_hidden_for hidden_reply
                     WHERE hidden_reply.message_id = replied.id AND hidden_reply.user_id = $2
                   ) THEN 'Message unavailable'
-                  ELSE replied.content
+                  ELSE COALESCE(NULLIF(replied.content, ''), replied_attachment.original_name)
                 END AS reply_to_content,
-                replied.sender_id AS reply_to_sender_id
+                replied.sender_id AS reply_to_sender_id,
+                attachment.id AS attachment_id,
+                attachment.original_name AS attachment_name,
+                attachment.content_type AS attachment_type,
+                attachment.file_size AS attachment_size,
+                CASE WHEN attachment.id IS NOT NULL
+                  THEN '/api/conversations/' || m.conversation_id::text || '/attachments/' || attachment.id::text
+                  ELSE NULL END AS attachment_url
          FROM messages m JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
+         LEFT JOIN message_attachments attachment ON attachment.message_id = m.id
          LEFT JOIN conversation_members recipient
            ON recipient.conversation_id = m.conversation_id AND recipient.user_id <> m.sender_id
          LEFT JOIN messages replied ON replied.id = m.reply_to_id
+         LEFT JOIN message_attachments replied_attachment ON replied_attachment.message_id = replied.id
          WHERE m.conversation_id = $1 AND cm.user_id = $2
            AND NOT EXISTS (
              SELECT 1 FROM message_hidden_for hidden
@@ -1874,16 +2077,58 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
+  router.get('/conversations/:id/attachments/:attachmentId', requireUser, async (request, response) => {
+    const conversationId = uuidSchema.safeParse(request.params.id)
+    const attachmentId = uuidSchema.safeParse(request.params.attachmentId)
+    if (!conversationId.success || !attachmentId.success) return response.status(400).json({ error: 'Invalid attachment' })
+    try {
+      const { rows } = await pool.query(
+        `SELECT attachment.storage_key, attachment.original_name, attachment.content_type, attachment.file_size
+         FROM message_attachments attachment
+         JOIN messages message ON message.id = attachment.message_id
+         JOIN conversation_members member ON member.conversation_id = attachment.conversation_id
+         WHERE attachment.id = $1 AND attachment.conversation_id = $2
+           AND member.user_id = $3 AND message.deleted_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM message_hidden_for hidden
+             WHERE hidden.message_id = message.id AND hidden.user_id = $3
+           )`,
+        [attachmentId.data, conversationId.data, request.userId],
+      )
+      if (!rows[0]) return response.status(404).json({ error: 'Attachment not found' })
+      const isDocument = rows[0].content_type === 'application/pdf' || rows[0].content_type === docxType
+      return streamPrivateFile(response, rows[0], messageFilesDirectory, { attachment: isDocument })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load message attachment')
+    }
+  })
+
   router.post('/conversations/:id/messages', requireUser, async (request, response) => {
     const id = uuidSchema.safeParse(request.params.id)
     const parsed = z.object({
-      content: z.string().trim().min(1).max(3000),
+      content: z.string().trim().max(3000).default(''),
       replyToId: uuidSchema.nullable().optional(),
-    }).strict().safeParse(request.body)
-    if (!id.success || !parsed.success) return response.status(400).json({ error: 'Message must contain 1 to 3,000 characters' })
+      attachmentId: uuidSchema.nullable().optional(),
+    }).strict().refine((value) => Boolean(value.content || value.attachmentId)).safeParse(request.body)
+    if (!id.success || !parsed.success) return response.status(400).json({ error: 'Send a message or attach a file; text must be 3,000 characters or fewer' })
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
+      let attachment = null
+      if (parsed.data.attachmentId) {
+        const { rows: attachmentRows } = await client.query(
+          `SELECT id, original_name, content_type, file_size
+           FROM message_attachments
+           WHERE id = $1 AND conversation_id = $2 AND sender_id = $3 AND message_id IS NULL
+           FOR UPDATE`,
+          [parsed.data.attachmentId, id.data, request.userId],
+        )
+        attachment = attachmentRows[0] ?? null
+        if (!attachment) {
+          await client.query('ROLLBACK')
+          return response.status(400).json({ error: 'Attachment is no longer available to send' })
+        }
+      }
       if (parsed.data.replyToId) {
         const { rows: replyRows } = await client.query(
           `SELECT 1
@@ -1915,12 +2160,28 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
         await client.query('ROLLBACK')
         return response.status(404).json({ error: 'Direct conversation not found' })
       }
+      if (attachment) {
+        const { rowCount } = await client.query(
+          'UPDATE message_attachments SET message_id = $1 WHERE id = $2 AND message_id IS NULL',
+          [rows[0].id, attachment.id],
+        )
+        if (rowCount !== 1) {
+          await client.query('ROLLBACK')
+          return response.status(400).json({ error: 'Attachment is no longer available to send' })
+        }
+        rows[0].attachment_id = attachment.id
+        rows[0].attachment_name = attachment.original_name
+        rows[0].attachment_type = attachment.content_type
+        rows[0].attachment_size = attachment.file_size
+        rows[0].attachment_url = `/api/conversations/${id.data}/attachments/${attachment.id}`
+      }
       await client.query(
         `INSERT INTO notifications (user_id, actor_id, kind, title, body, resource_type, resource_id)
-         SELECT user_id, $2, 'message', 'New message', '',
+         SELECT user_id, $2, 'message', 'New message',
+                CASE WHEN $3 = '' THEN 'Sent an attachment' ELSE left($3, 120) END,
                 'messages', $1
          FROM conversation_members WHERE conversation_id = $1 AND user_id <> $2`,
-        [id.data, request.userId],
+        [id.data, request.userId, parsed.data.content],
       )
       await client.query('COMMIT')
       const recipientId = recipientRows[0]?.user_id
@@ -1962,6 +2223,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          WHERE message.id = $1
            AND message.conversation_id = $2
            AND message.sender_id = $3
+           AND message.message_kind = 'text'
            AND message.deleted_at IS NULL
            AND message.created_at >= now() - interval '5 minutes'
            AND EXISTS (

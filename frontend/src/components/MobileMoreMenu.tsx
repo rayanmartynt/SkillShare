@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import {
-  BookOpen, CircleHelp, FolderKanban, MessageCircle, Settings, UserRound, Users, X,
+  BookOpen, CircleHelp, FolderKanban, LogOut, MessageCircle, Settings, UserRound, Users, X,
 } from 'lucide-react'
 
 const moreItems = [
@@ -13,7 +13,12 @@ const moreItems = [
   { label: 'Help & Support', icon: CircleHelp },
 ]
 
-export function MobileMoreMenu({ onNavigate, onClose }: { onNavigate: (label: string) => void; onClose: () => void }) {
+export function MobileMoreMenu({ user, onSignOut, onNavigate, onClose }: {
+  user: boolean
+  onSignOut: () => void
+  onNavigate: (label: string) => void
+  onClose: () => void
+}) {
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -37,6 +42,7 @@ export function MobileMoreMenu({ onNavigate, onClose }: { onNavigate: (label: st
       {moreItems.map(({ label, icon: Icon }) => <button type="button" className="mobile-more-item" key={label} onClick={() => onNavigate(label)}>
         <Icon size={18} /><span>{label}</span>
       </button>)}
+      {user && <button type="button" className="mobile-more-item sign-out" onClick={onSignOut}><LogOut size={18} /><span>Sign out</span></button>}
     </div>
   </section>
 }
