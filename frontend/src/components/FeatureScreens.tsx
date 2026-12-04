@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Bell, BookOpen, Bookmark, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Compass, CornerUpLeft, FileText, GraduationCap, MessageCircle, MessageSquare, MoreHorizontal, Pencil, Phone, PhoneMissed, Plus, Search, Send, Settings, Trash2, Users, Video, X } from 'lucide-react'
+import { ArrowRight, BadgeCheck, Bell, BookOpen, Bookmark, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Compass, CornerUpLeft, FileText, GraduationCap, MessageCircle, MessageSquare, MoreHorizontal, Pencil, Phone, PhoneMissed, Plus, Search, Send, Settings, Trash2, Users, Video, X } from 'lucide-react'
 import type { AuthUser } from '../services/auth'
 import {
   createPost, createCommunity, deleteCommunity, joinCommunity, leaveCommunity, listCommunities,
@@ -10,11 +10,11 @@ import {
 import {
   addPostComment, addProjectComment, changePassword, completeLesson, completeLocalTestCheckout, createCourse, createMarketplaceBook, deleteMessage, deleteNotification, deleteProfilePicture, deleteProject,
   editMessage,
-  findPeople, getCourseDetails, getDigitalBookDownloadUrl, getLessonDetails, getMarketplaceOrder, getSellerPayoutProfile, getProjectComments, getPostComments,
-  hideMarketplaceOrder, listConversations, listCreatedCourses, listMessages, listNotifications, listProjects, listMarketplaceBooks, listMarketplaceOrders, listMyBooks,
+  findPeople, getAdminBookFileUrl, getAdminCourseReview, getAdminKycDocumentUrl, getCourseDetails, getDigitalBookDownloadUrl, getLessonDetails, getMarketplaceOrder, getMyKycVerification, getSellerPayoutProfile, getProjectComments, getPostComments,
+  hideMarketplaceOrder, listAdminBookReviews, listAdminCourseReviews, listAdminKycSubmissions, listAdminUsers, listConversations, listCreatedCourses, listMessages, listNotifications, listProjects, listMarketplaceBooks, listMarketplaceOrders, listMyBooks,
   getPublicProfile, listProfileConnections, markNotificationsRead, publishCourse, saveProfile, saveProject, saveSellerPayoutProfile, sendMessage, startMarketplaceCheckout,
-  startConversation, submitLessonExercises, uploadDigitalBook, uploadCourseVideo, uploadImage, uploadMessageAttachment,
-  type ChatMessage, type Comment, type Conversation, type MarketplaceBook, type Notification, type Project, type PublicProfile,
+  reviewKycDocument, reviewMarketplaceContent, startConversation, startMarketplacePayment, submitLessonExercises, uploadDigitalBook, uploadCourseVideo, uploadImage, uploadKycDocument, uploadMessageAttachment,
+  type AdminBookReview, type AdminCourseReview, type AdminKycSubmission, type AdminUser, type ChatMessage, type Comment, type Conversation, type KycDocumentType, type MarketplaceBook, type Notification, type Project, type PublicProfile,
 } from '../services/features'
 import { listCourses, listRoadmaps, type LearningRoadmap } from '../services/learning'
 import { CourseCover } from './CourseCover'
@@ -207,6 +207,7 @@ export function CourseStudio({ user, onOpenCourse, createFormOpen, onCreateFormO
         queryClient.invalidateQueries({ queryKey: ['created-courses'] }),
         queryClient.invalidateQueries({ queryKey: ['courses'] }),
       ])
+      setNotice('Submitted for admin review. The course will appear in the catalog after approval.')
     } catch (publishError) {
       setError(publishError instanceof Error ? publishError.message : 'Could not publish course')
     }
@@ -281,9 +282,10 @@ export function CourseStudio({ user, onOpenCourse, createFormOpen, onCreateFormO
               <article className="feature-list-row" key={course.id}>
                   <div><strong>{course.title}</strong><small>{course.category} · {course.lesson_count} lessons · {course.status} · {course.is_free ? 'Free' : `${(course.price_cents / 100).toFixed(2)} SLE`}</small></div>
                 <div className="feature-actions">
-                  {course.status === 'draft' && <button className="feature-secondary" onClick={() => void handlePublish(course.id)}>Publish</button>}
+                  {(course.status === 'draft' || course.status === 'rejected') && <button className="feature-secondary" onClick={() => void handlePublish(course.id)}>{course.status === 'rejected' ? 'Resubmit for review' : 'Submit for review'}</button>}
                   {course.status === 'published' && <button className="feature-secondary" onClick={() => onOpenCourse(course.slug)}>Preview</button>}
                 </div>
+                {course.review_feedback && <small className="feature-error">{course.review_feedback}</small>}
               </article>
             ))}
           </div> : <p className="rail-empty">You have not created a course yet.</p>}
@@ -318,9 +320,9 @@ export function TutorialsScreen({ onOpenCourse }: { onOpenCourse: (slug: string)
   </section>
 }
 
-export function BooksScreen({ user, onNeedSignIn, onTestCheckout, onCreateCourse }: Props & {
+export function BooksScreen({ user, onNeedSignIn, onCheckout, onCreateCourse }: Props & {
   onNeedSignIn: () => void
-  onTestCheckout: (orderId: string) => void
+  onCheckout: (orderId: string, mode: 'test' | 'payment') => void
   onCreateCourse: () => void
 }) {
   const queryClient = useQueryClient()
@@ -386,7 +388,7 @@ export function BooksScreen({ user, onNeedSignIn, onTestCheckout, onCreateCourse
       setDigitalFileId('')
       setDigitalFileName('')
       setPrice('')
-      setNotice(`${result.book.title} is now listed in the developer bookshop.`)
+      setNotice(`${result.book.title} was submitted for admin review. It will appear in the bookshop after approval.`)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['marketplace-books'] }),
         queryClient.invalidateQueries({ queryKey: ['my-books'] }),
@@ -408,14 +410,8 @@ export function BooksScreen({ user, onNeedSignIn, onTestCheckout, onCreateCourse
     setError('')
     try {
       const checkout = await startMarketplaceCheckout('book', book.id, shippingAddress)
-      if (checkout.testMode) {
-        if (!checkout.checkoutUrl) throw new Error('Test checkout did not return an order page.')
-        setBuyingBook('')
-        onTestCheckout(checkout.orderId)
-        return
-      }
-      if (!checkout.checkoutUrl) throw new Error('Checkout did not return a payment link.')
-      window.location.assign(checkout.checkoutUrl)
+      setBuyingBook('')
+      onCheckout(checkout.orderId, checkout.testMode ? 'test' : 'payment')
     } catch (checkoutError) {
       setCheckoutError(checkoutError instanceof Error ? checkoutError.message : 'Could not start book checkout')
       setBuyingBook('')
@@ -533,7 +529,9 @@ export function BooksScreen({ user, onNeedSignIn, onTestCheckout, onCreateCourse
               <button type="button" className="feature-secondary danger-text" disabled={Boolean(hidingOrderId)} onClick={() => void hideOrder(order.id)}>{hidingOrderId === order.id ? 'Hiding…' : 'Hide'}</button>
             </article>)}
             {myBooksQuery.data?.map((book) => <article className="feature-list-row" key={`listing-${book.id}`}>
-              <div><strong>{book.title}</strong><small>{book.status} · {book.sales_count ?? 0} sales · {(book.price_cents / 100).toFixed(2)} {book.currency_code}</small></div>
+              <div><strong>{book.title}</strong><small>{book.status?.replace('_', ' ')} · {book.sales_count ?? 0} sales · {(book.price_cents / 100).toFixed(2)} {book.currency_code}</small>
+                {book.review_feedback && <small className="feature-error">{book.review_feedback}</small>}
+              </div>
             </article>)}
             {!myBookOrders.length && !sales.length && !myBooksQuery.data?.length && <p className="rail-empty">Your purchases, listings, and sales will appear here.</p>}
           </div>}
@@ -551,6 +549,10 @@ export function MarketplaceCheckoutPage({ orderId, mode, user, onClose, onNeedSi
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState<'card' | 'mobile'>('mobile')
+  const [mobileProvider, setMobileProvider] = useState<'orange_money' | 'afrimoney'>('orange_money')
+  const [payerPhone, setPayerPhone] = useState('')
+  const [paymentCode, setPaymentCode] = useState<{ code: string; provider: string; phone: string } | null>(null)
   useEffect(() => {
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -596,6 +598,36 @@ export function MarketplaceCheckoutPage({ orderId, mode, user, onClose, onNeedSi
     }
   }
 
+  async function submitPayment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (mode === 'test') {
+      await completeCheckout()
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const payment = await startMarketplacePayment(orderId, paymentMethod === 'card'
+        ? { method: 'card' }
+        : { method: mobileProvider, payerPhone })
+      if (paymentMethod === 'card') {
+        if (!payment.checkoutUrl || !/^https:\/\//i.test(payment.checkoutUrl)) {
+          throw new Error('The secure card checkout link was not returned.')
+        }
+        window.location.assign(payment.checkoutUrl)
+        return
+      }
+      if (!payment.paymentCode || !payment.provider || !payment.payerPhone) {
+        throw new Error('The mobile-money payment instructions were incomplete.')
+      }
+      setPaymentCode({ code: payment.paymentCode, provider: payment.provider, phone: payment.payerPhone })
+    } catch (paymentError) {
+      setError(paymentError instanceof Error ? paymentError.message : 'Could not start payment')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const order = orderQuery.data
   const checkoutNotice = mode === 'test'
     ? 'Test checkout only. No payment will be collected and no payout will be sent.'
@@ -605,7 +637,7 @@ export function MarketplaceCheckoutPage({ orderId, mode, user, onClose, onNeedSi
         ? 'Payment confirmed. Your purchase details are below.'
         : order && order.status !== 'pending'
           ? 'Payment was not completed. Return to SkillShare to try again.'
-          : 'Your payment is being verified. This page will update when confirmation arrives.'
+          : 'Choose a payment method to continue. Payment is securely processed by Monime.'
   return <div className="marketplace-checkout-page">
     <header className="marketplace-checkout-page-header">
       <strong>SkillShare</strong>
@@ -625,6 +657,12 @@ export function MarketplaceCheckoutPage({ orderId, mode, user, onClose, onNeedSi
               <div><small>{order.product_type === 'course' ? 'Course' : `Book · ${order.book_format ?? 'digital'}`}</small><strong>{order.product_title}</strong><small>Creator: {order.seller_name}</small></div>
               <strong>{(order.amount_cents / 100).toFixed(2)} {order.currency_code}</strong>
             </div>
+            <div className="marketplace-seller-details" aria-label="Seller payout details">
+              <p>Seller payout details <small>Read-only</small></p>
+              <label>Seller name<input value={order.seller_name} readOnly /></label>
+              <label>Seller mobile number<input value={order.seller_phone ?? 'Not provided'} readOnly /></label>
+              <small>Payment is collected securely by Monime. The seller is paid after payment is confirmed.</small>
+            </div>
             {order.status === 'paid' ? <div className="marketplace-confirmation" role="status">
               <p className="feature-success"><Check size={17} />{mode === 'test' ? 'Test purchase complete.' : 'Payment successful.'}</p>
               <p>{order.product_type === 'course'
@@ -633,12 +671,46 @@ export function MarketplaceCheckoutPage({ orderId, mode, user, onClose, onNeedSi
                   ? `Your purchase of ${order.product_title} is confirmed. Your digital book is ready.`
                   : `Your printed book order for ${order.product_title} is confirmed.`}</p>
               {order.product_type === 'book' && order.book_format === 'digital' && order.book_id && <a className="feature-primary marketplace-download-button" href={getDigitalBookDownloadUrl(order.book_id)}>Download your book</a>}
-            </div> : order.status === 'pending' && mode === 'test' ? <button className="feature-primary marketplace-complete-button" disabled={busy} onClick={() => void completeCheckout()}>
-              {busy ? 'Completing test checkout…' : 'Complete test checkout'}
-            </button> : order.status === 'pending' ? <div className="marketplace-checkout-state" role="status">
-              <p>Waiting for payment confirmation. This may take a moment.</p>
+            </div> : order.status === 'pending' && paymentCode ? <div className="marketplace-payment-code" role="status">
+              <h3>Complete mobile payment</h3>
+              <p>On the phone using <strong>{paymentCode.phone}</strong>, choose {paymentCode.provider} and dial:</p>
+              <strong className="marketplace-ussd-code">{paymentCode.code}</strong>
+              <p>Approve the payment on your phone. This page updates when Monime confirms it.</p>
               <button type="button" className="feature-secondary" onClick={() => void orderQuery.refetch()}>Check payment status</button>
-            </div> : <p className="feature-error" role="status">Payment was not completed. You have not received this purchase.</p>}
+            </div> : order.status === 'pending' ? <form className="marketplace-payment-form" onSubmit={(event) => void submitPayment(event)}>
+              <fieldset>
+                <legend>Choose payment method</legend>
+                <label className="marketplace-payment-option">
+                  <input type="radio" name="payment-method" checked={paymentMethod === 'mobile'} onChange={() => setPaymentMethod('mobile')} />
+                  <span><strong>Mobile payment</strong><small>Orange Money or Afrimoney</small></span>
+                </label>
+                <label className="marketplace-payment-option">
+                  <input type="radio" name="payment-method" checked={paymentMethod === 'card'} onChange={() => setPaymentMethod('card')} />
+                  <span><strong>Card</strong><small>Continue to secure card checkout</small></span>
+                </label>
+              </fieldset>
+              {paymentMethod === 'mobile' && <>
+                <fieldset>
+                  <legend>Mobile money provider</legend>
+                  <label className="marketplace-payment-option">
+                    <input type="radio" name="mobile-provider" checked={mobileProvider === 'orange_money'} onChange={() => setMobileProvider('orange_money')} />
+                    <span><strong>Orange Money</strong></span>
+                  </label>
+                  <label className="marketplace-payment-option">
+                    <input type="radio" name="mobile-provider" checked={mobileProvider === 'afrimoney'} onChange={() => setMobileProvider('afrimoney')} />
+                    <span><strong>Afrimoney</strong></span>
+                  </label>
+                </fieldset>
+                <label className="marketplace-payer-phone">Number to pay from
+                  <input type="tel" inputMode="tel" autoComplete="tel" placeholder="0761234567" value={payerPhone} onChange={(event) => setPayerPhone(event.target.value)} required={mode === 'payment'} />
+                  <small>Use the phone number for the selected mobile wallet.</small>
+                </label>
+              </>}
+              <button className="feature-primary marketplace-complete-button" type="submit" disabled={busy}>
+                {busy ? mode === 'test' ? 'Completing test checkout…' : 'Preparing secure checkout…'
+                  : mode === 'test' ? 'Complete test checkout' : paymentMethod === 'card' ? 'Continue to card payment' : 'Get mobile payment instructions'}
+              </button>
+            </form> : <p className="feature-error" role="status">Payment was not completed. You have not received this purchase.</p>}
           </> : null}
       {error && <p className="feature-error" role="alert">{error}</p>}
     </section>
@@ -1344,7 +1416,7 @@ export function PostCard({ post, user, onViewProfile }: { post: Post; user: Auth
     }
   }
 
-  function handlePointerUp(event: PointerEvent<HTMLElement>) {
+  function handlePointerUp(event: ReactPointerEvent<HTMLElement>) {
     if (!user || event.button !== 0 || !(event.target instanceof Element)) {
       lastTap.current = null
       return
@@ -1582,6 +1654,305 @@ export function NotificationsButton({ user }: Props) {
   </div>
 }
 
+const kycDocumentOptions: { value: KycDocumentType; label: string; detail: string; icon: typeof BookOpen }[] = [
+  { value: 'passport', label: 'Passport', detail: 'Passport identity page', icon: BookOpen },
+  { value: 'drivers_license', label: 'Driver license', detail: 'Government-issued license', icon: BadgeCheck },
+  { value: 'national_id', label: 'National ID card', detail: 'National identity document', icon: FileText },
+]
+
+function KycDocumentTypePicker({ value, onChange }: { value: KycDocumentType; onChange: (value: KycDocumentType) => void }) {
+  const [isOpen, setIsOpen] = useState(false)
+  const pickerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const selectedOption = kycDocumentOptions.find((option) => option.value === value) ?? kycDocumentOptions[0]
+  const SelectedIcon = selectedOption.icon
+
+  useEffect(() => {
+    if (!isOpen) return
+    const closeOnOutsideClick = (event: Event) => {
+      if (event.target instanceof Node && !pickerRef.current?.contains(event.target)) setIsOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsOpen(false)
+        triggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', closeOnOutsideClick)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [isOpen])
+
+  function moveOptionFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!isOpen || !['ArrowDown', 'ArrowUp'].includes(event.key)) return
+    const options = pickerRef.current?.querySelectorAll<HTMLButtonElement>('.kyc-document-option')
+    if (!options?.length) return
+    event.preventDefault()
+    const currentIndex = Array.from(options).findIndex((option) => option === document.activeElement)
+    const direction = event.key === 'ArrowDown' ? 1 : -1
+    const nextIndex = currentIndex < 0
+      ? (direction === 1 ? 0 : options.length - 1)
+      : (currentIndex + direction + options.length) % options.length
+    options[nextIndex].focus()
+  }
+
+  return <div className={`kyc-document-picker${isOpen ? ' is-open' : ''}`} ref={pickerRef} onKeyDown={moveOptionFocus}>
+    <span className="kyc-document-label">Document type</span>
+    <button
+      ref={triggerRef}
+      className={`kyc-document-trigger${isOpen ? ' is-open' : ''}`}
+      type="button"
+      aria-label={`Document type: ${selectedOption.label}`}
+      aria-expanded={isOpen}
+      aria-controls="kyc-document-options"
+      onClick={() => setIsOpen((open) => !open)}
+    >
+      <span className="kyc-document-icon"><SelectedIcon size={19} /></span>
+      <span className="kyc-document-selected"><small>IDENTIFICATION</small><strong>{selectedOption.label}</strong></span>
+      <ChevronDown className="kyc-document-chevron" size={17} />
+    </button>
+    {isOpen && <div className="kyc-document-options" id="kyc-document-options" role="group" aria-label="Choose a document type">
+      {kycDocumentOptions.map(({ value: optionValue, label, detail, icon: OptionIcon }) => {
+        const selected = optionValue === value
+        return <button
+          key={optionValue}
+          className={`kyc-document-option${selected ? ' is-selected' : ''}`}
+          type="button"
+          aria-pressed={selected}
+          onClick={() => {
+            onChange(optionValue)
+            setIsOpen(false)
+            triggerRef.current?.focus()
+          }}
+        >
+          <span className="kyc-document-option-icon"><OptionIcon size={17} /></span>
+          <span className="kyc-document-option-copy"><strong>{label}</strong><small>{detail}</small></span>
+          {selected && <Check className="kyc-document-option-check" size={16} />}
+        </button>
+      })}
+    </div>}
+  </div>
+}
+
+function KycVerificationPanel({ user }: { user: AuthUser }) {
+  const queryClient = useQueryClient()
+  const verificationQuery = useQuery({
+    queryKey: ['my-kyc', user.id],
+    queryFn: getMyKycVerification,
+    retry: false,
+  })
+  const [documentType, setDocumentType] = useState<KycDocumentType>('national_id')
+  const [file, setFile] = useState<File | null>(null)
+  const [inputVersion, setInputVersion] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  async function submitDocument(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!file) {
+      setError('Choose a JPG, PNG, or PDF file to submit.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await uploadKycDocument(documentType, file)
+      setFile(null)
+      setInputVersion((value) => value + 1)
+      await queryClient.invalidateQueries({ queryKey: ['my-kyc', user.id] })
+      setNotice('Your identity document was submitted privately for review.')
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : 'Could not submit identity document')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const verification = verificationQuery.data
+  const canSubmit = !verification || verification.status === 'not_submitted' || verification.status === 'rejected'
+  return <section className="feature-panel kyc-panel">
+    <div><h2>Identity verification</h2><p>Submit a passport, driver license, or national ID for admin verification. Other users cannot access the uploaded file; only authorized admins can review it.</p></div>
+    {verificationQuery.isLoading ? <p className="rail-empty">Loading verification status…</p>
+      : verificationQuery.error ? <p className="feature-error" role="alert">{verificationQuery.error.message}</p>
+        : verification?.status === 'approved' ? <p className="feature-success" role="status"><Check size={16} />Identity verified.</p>
+          : verification?.status === 'pending' ? <p className="kyc-status" role="status">Your {verification.document_type?.replace('_', ' ')} is awaiting admin review.</p>
+            : verification?.status === 'rejected' ? <div className="kyc-rejection">
+              <p className="feature-error" role="status">Your document was not approved.</p>
+              {verification.rejection_reason && <p>{verification.rejection_reason}</p>}
+              <p>Upload a new document to request another review.</p>
+            </div> : null}
+    {canSubmit && !verificationQuery.isLoading && !verificationQuery.error && <form className="feature-form kyc-upload-form" onSubmit={(event) => void submitDocument(event)}>
+      <KycDocumentTypePicker value={documentType} onChange={setDocumentType} />
+      <label className="feature-field">Identity document
+        <input key={inputVersion} type="file" accept="image/jpeg,image/png,application/pdf" required onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+        <small>JPG, PNG, or PDF · maximum 10 MB. Only authorized admins can access the uploaded file.</small>
+      </label>
+      {error && <p className="feature-error" role="alert">{error}</p>}
+      {notice && <p className="feature-success" role="status"><Check size={16} />{notice}</p>}
+      <button className="feature-primary" disabled={busy}>{busy ? 'Submitting privately…' : 'Submit for verification'}</button>
+    </form>}
+  </section>
+}
+
+export function AdminDashboardScreen() {
+  const queryClient = useQueryClient()
+  const [tab, setTab] = useState<'users' | 'kyc' | 'courses' | 'books' | 'security'>('kyc')
+  const [offset, setOffset] = useState(0)
+  const [expandedCourseId, setExpandedCourseId] = useState('')
+  const [feedback, setFeedback] = useState<Record<string, string>>({})
+  const [busyAction, setBusyAction] = useState('')
+  const [error, setError] = useState('')
+  const pageSize = 50
+  const usersQuery = useQuery({
+    queryKey: ['admin-users', offset],
+    queryFn: () => listAdminUsers(offset, pageSize),
+    enabled: tab === 'users',
+    retry: false,
+  })
+  const kycQuery = useQuery({
+    queryKey: ['admin-kyc'],
+    queryFn: listAdminKycSubmissions,
+    enabled: tab === 'kyc',
+    retry: false,
+  })
+  const coursesQuery = useQuery({
+    queryKey: ['admin-course-reviews'],
+    queryFn: listAdminCourseReviews,
+    enabled: tab === 'courses',
+    retry: false,
+  })
+  const courseDetailsQuery = useQuery({
+    queryKey: ['admin-course-review', expandedCourseId],
+    queryFn: () => getAdminCourseReview(expandedCourseId),
+    enabled: tab === 'courses' && Boolean(expandedCourseId),
+    retry: false,
+  })
+  const booksQuery = useQuery({
+    queryKey: ['admin-book-reviews'],
+    queryFn: listAdminBookReviews,
+    enabled: tab === 'books',
+    retry: false,
+  })
+
+  async function handleReview(kind: 'kyc' | 'courses' | 'books', id: string, status: 'approved' | 'rejected') {
+    const reason = feedback[`${kind}:${id}`]?.trim() ?? ''
+    if (status === 'rejected' && !reason) {
+      setError('Add a short reason before rejecting a submission.')
+      return
+    }
+    setBusyAction(`${kind}:${id}`)
+    setError('')
+    try {
+      if (kind === 'kyc') await reviewKycDocument(id, status, reason || undefined)
+      else await reviewMarketplaceContent(kind, id, status, reason || undefined)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-users'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-kyc'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-course-reviews'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-book-reviews'] }),
+        queryClient.invalidateQueries({ queryKey: ['my-kyc'] }),
+      ])
+      setFeedback((current) => ({ ...current, [`${kind}:${id}`]: '' }))
+    } catch (reviewError) {
+      setError(reviewError instanceof Error ? reviewError.message : 'Could not save review')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const tabs: Array<{ id: typeof tab; label: string }> = [
+    { id: 'kyc', label: 'Identity checks' },
+    { id: 'users', label: 'Users' },
+    { id: 'courses', label: 'Course review' },
+    { id: 'books', label: 'Book review' },
+    { id: 'security', label: 'Password & security' },
+  ]
+  return <div className="feature-stack admin-dashboard">
+    <nav className="filter-row admin-tabs" aria-label="Admin dashboard sections">
+      {tabs.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.label}</button>)}
+    </nav>
+    {error && <p className="feature-error" role="alert">{error}</p>}
+    {tab === 'users' ? usersQuery.isLoading ? <p className="rail-empty">Loading users…</p>
+      : usersQuery.error ? <p className="feature-error">{usersQuery.error.message}</p>
+        : <section className="feature-panel">
+          <div><h2>All users</h2><p>{usersQuery.data?.total ?? 0} registered accounts.</p></div>
+          {usersQuery.data?.users.length ? <div className="feature-list">
+            {usersQuery.data.users.map((account: AdminUser) => <article className="feature-list-row admin-user-row" key={account.id}>
+              <div><strong>{account.full_name} · @{account.username}</strong><small>{account.email} · {account.role} · joined {new Date(account.created_at).toLocaleDateString()}</small></div>
+              <span className={`admin-status ${account.kyc_status}`}>{account.kyc_status.replace('_', ' ')}</span>
+            </article>)}
+          </div> : <p className="rail-empty">No users found.</p>}
+          <div className="feature-actions">
+            <button className="feature-secondary" disabled={offset === 0} onClick={() => setOffset((value) => Math.max(0, value - pageSize))}>Previous</button>
+            <span>Showing {usersQuery.data?.total ? offset + 1 : 0}–{Math.min(offset + pageSize, usersQuery.data?.total ?? 0)} of {usersQuery.data?.total ?? 0}</span>
+            <button className="feature-secondary" disabled={offset + pageSize >= (usersQuery.data?.total ?? 0)} onClick={() => setOffset((value) => value + pageSize)}>Next</button>
+          </div>
+        </section>
+      : tab === 'kyc' ? kycQuery.isLoading ? <p className="rail-empty">Loading identity submissions…</p>
+        : kycQuery.error ? <p className="feature-error">{kycQuery.error.message}</p>
+          : <section className="feature-panel">
+            <div><h2>Identity checks</h2><p>Submitted identity documents are private and visible only to authorized admins.</p></div>
+            {kycQuery.data?.length ? <div className="feature-list">
+              {kycQuery.data.map((submission: AdminKycSubmission) => <article className="admin-review-card" key={submission.user_id}>
+                <div><strong>{submission.full_name} · @{submission.username}</strong><small>{submission.email} · {submission.document_type.replace('_', ' ')} · {(Number(submission.file_size) / (1024 * 1024)).toFixed(1)} MB</small></div>
+                <a className="feature-secondary admin-document-link" href={getAdminKycDocumentUrl(submission.user_id)} target="_blank" rel="noreferrer">Download private document</a>
+                <textarea aria-label={`Review note for ${submission.full_name}`} placeholder="Reason required if rejecting" value={feedback[`kyc:${submission.user_id}`] ?? ''} onChange={(event) => setFeedback((current) => ({ ...current, [`kyc:${submission.user_id}`]: event.target.value }))} />
+                <div className="feature-actions">
+                  <button className="feature-primary" disabled={busyAction === `kyc:${submission.user_id}`} onClick={() => void handleReview('kyc', submission.user_id, 'approved')}>Approve</button>
+                  <button className="feature-secondary danger-text" disabled={busyAction === `kyc:${submission.user_id}`} onClick={() => void handleReview('kyc', submission.user_id, 'rejected')}>Reject</button>
+                </div>
+              </article>)}
+            </div> : <p className="rail-empty">No identity documents are waiting for review.</p>}
+          </section>
+      : tab === 'courses' ? coursesQuery.isLoading ? <p className="rail-empty">Loading course reviews…</p>
+        : coursesQuery.error ? <p className="feature-error">{coursesQuery.error.message}</p>
+          : <section className="feature-panel">
+            <div><h2>Course review</h2><p>Courses remain hidden from learners until approved.</p></div>
+            {coursesQuery.data?.length ? <div className="feature-list">
+              {coursesQuery.data.map((course: AdminCourseReview) => <article className="admin-review-card" key={course.id}>
+                <div><strong>{course.title}</strong><small>By {course.creator_name} (@{course.creator_username}) · {course.lesson_count} lessons · {course.is_free ? 'Free' : `${(course.price_cents / 100).toFixed(2)} SLE`}</small></div>
+                <p>{course.description}</p>
+                <button className="feature-secondary" onClick={() => setExpandedCourseId((current) => current === course.id ? '' : course.id)}>{expandedCourseId === course.id ? 'Hide course content' : 'Review course content'}</button>
+                {expandedCourseId === course.id && (courseDetailsQuery.isLoading ? <p>Loading course content…</p>
+                  : courseDetailsQuery.error ? <p className="feature-error">{courseDetailsQuery.error.message}</p>
+                    : courseDetailsQuery.data?.course.modules.map((module) => <section className="admin-course-module" key={module.id}>
+                      <strong>{module.title}</strong>
+                      {module.lessons.map((lesson) => <article key={lesson.id}><b>{lesson.title}</b><p>{lesson.notes}</p>{lesson.video_url && <a href={lesson.video_url} target="_blank" rel="noreferrer">Open lesson video</a>}</article>)}
+                    </section>))}
+                <textarea aria-label={`Review note for ${course.title}`} placeholder="Reason required if rejecting" value={feedback[`courses:${course.id}`] ?? ''} onChange={(event) => setFeedback((current) => ({ ...current, [`courses:${course.id}`]: event.target.value }))} />
+                <div className="feature-actions">
+                  <button className="feature-primary" disabled={busyAction === `courses:${course.id}`} onClick={() => void handleReview('courses', course.id, 'approved')}>Approve</button>
+                  <button className="feature-secondary danger-text" disabled={busyAction === `courses:${course.id}`} onClick={() => void handleReview('courses', course.id, 'rejected')}>Reject</button>
+                </div>
+              </article>)}
+            </div> : <p className="rail-empty">No courses are waiting for review.</p>}
+          </section>
+      : tab === 'security' ? <PasswordChangePanel />
+      : booksQuery.isLoading ? <p className="rail-empty">Loading book reviews…</p>
+        : booksQuery.error ? <p className="feature-error">{booksQuery.error.message}</p>
+          : <section className="feature-panel">
+            <div><h2>Book review</h2><p>Books remain out of the bookshop until approved.</p></div>
+            {booksQuery.data?.length ? <div className="feature-list">
+              {booksQuery.data.map((book: AdminBookReview) => <article className="admin-review-card" key={book.id}>
+                <div><strong>{book.title} · {book.author_name}</strong><small>By {book.seller_name} (@{book.seller_username}) · {book.format} · {(book.price_cents / 100).toFixed(2)} {book.currency_code}</small></div>
+                <p>{book.description}</p>
+                {book.digital_file_name && <a className="feature-secondary admin-document-link" href={getAdminBookFileUrl(book.id)} target="_blank" rel="noreferrer">Download book file</a>}
+                <textarea aria-label={`Review note for ${book.title}`} placeholder="Reason required if rejecting" value={feedback[`books:${book.id}`] ?? ''} onChange={(event) => setFeedback((current) => ({ ...current, [`books:${book.id}`]: event.target.value }))} />
+                <div className="feature-actions">
+                  <button className="feature-primary" disabled={busyAction === `books:${book.id}`} onClick={() => void handleReview('books', book.id, 'approved')}>Approve</button>
+                  <button className="feature-secondary danger-text" disabled={busyAction === `books:${book.id}`} onClick={() => void handleReview('books', book.id, 'rejected')}>Reject</button>
+                </div>
+              </article>)}
+            </div> : <p className="rail-empty">No books are waiting for review.</p>}
+          </section>}
+  </div>
+}
+
 export function ProfileScreen({ user, onUpdated, onOpenPortfolio }: { user: AuthUser; onUpdated: (user: AuthUser) => void; onOpenPortfolio?: () => void }) {
   const [fullName, setFullName] = useState(user.full_name)
   const [username, setUsername] = useState(user.username)
@@ -1625,6 +1996,7 @@ export function ProfileScreen({ user, onUpdated, onOpenPortfolio }: { user: Auth
   }
 
   return <div className="feature-stack">
+    <KycVerificationPanel user={user} />
     <section className="feature-panel portfolio-manage-card">
       <div><h2>Your portfolio</h2><p>Share projects, screenshots, repository links, and live demos. Other learners can browse these from your public profile.</p></div>
       <button className="feature-secondary" type="button" onClick={onOpenPortfolio}>Manage portfolio projects <ChevronRight size={15} /></button>
@@ -1908,15 +2280,21 @@ export function HelpSupportScreen({ onNavigate }: { onNavigate: (destination: st
   </div>
 }
 
-export function AccountSettings({ user, dark, onThemeChange }: { user: AuthUser; dark: boolean; onThemeChange: (dark: boolean) => void }) {
+function PasswordChangePanel() {
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
   async function updatePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (newPassword !== confirmPassword) {
+      setError('The new passwords do not match.')
+      setNotice('')
+      return
+    }
     setBusy(true)
     setError('')
     setNotice('')
@@ -1924,6 +2302,7 @@ export function AccountSettings({ user, dark, onThemeChange }: { user: AuthUser;
       await changePassword(currentPassword, newPassword)
       setCurrentPassword('')
       setNewPassword('')
+      setConfirmPassword('')
       setNotice('Password changed.')
     } catch (passwordError) {
       setError(passwordError instanceof Error ? passwordError.message : 'Could not change password')
@@ -1932,6 +2311,18 @@ export function AccountSettings({ user, dark, onThemeChange }: { user: AuthUser;
     }
   }
 
+  return <form className="feature-panel feature-form" onSubmit={(event) => void updatePassword(event)}>
+    <div><h2>Password & security</h2><p>Change your account password. Confirm your current password first; new passwords must be at least 10 characters.</p></div>
+    <label className="feature-field">Current password<input required type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
+    <label className="feature-field">New password<input required minLength={10} maxLength={128} type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+    <label className="feature-field">Confirm new password<input required minLength={10} maxLength={128} type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>
+    {notice && <p className="feature-success"><Check size={16} />{notice}</p>}
+    {error && <p className="feature-error" role="alert">{error}</p>}
+    <button className="feature-primary" disabled={busy}>{busy ? 'Changing password…' : 'Change password'}</button>
+  </form>
+}
+
+export function AccountSettings({ user, dark, onThemeChange }: { user: AuthUser; dark: boolean; onThemeChange: (dark: boolean) => void }) {
   return <div className="feature-stack">
     <section className="feature-panel">
       <h2>Account</h2>
@@ -1950,14 +2341,7 @@ export function AccountSettings({ user, dark, onThemeChange }: { user: AuthUser;
         </select>
       </label>
     </section>
-    <form className="feature-panel feature-form" onSubmit={(event) => void updatePassword(event)}>
-      <div><h2>Password & security</h2><p>Change your account password. You’ll need to confirm your current password first.</p></div>
-      <label className="feature-field">Current password<input required type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
-      <label className="feature-field">New password<input required minLength={10} maxLength={128} type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
-      <button className="feature-primary" disabled={busy}>Change password</button>
-    </form>
-    {notice && <p className="feature-success"><Check size={16} />{notice}</p>}
-    {error && <p className="feature-error" role="alert">{error}</p>}
+    <PasswordChangePanel />
   </div>
 }
 

@@ -307,7 +307,8 @@ io.on('connection', (socket) => {
       const { rows } = await pool.query(
         `SELECT caller.username, caller.full_name, caller.avatar_url
          FROM direct_conversation_pairs pair
-         JOIN profiles caller ON caller.user_id = $2
+         JOIN profiles caller ON caller.user_id = $2 AND caller.role <> 'admin'
+         JOIN profiles callee ON callee.user_id = $3 AND callee.role <> 'admin'
          WHERE pair.conversation_id = $1
            AND pair.user_low = LEAST($2::uuid, $3::uuid)
            AND pair.user_high = GREATEST($2::uuid, $3::uuid)`,
@@ -591,7 +592,11 @@ app.get('/api/communities', async (request, response) => {
               COALESCE(bool_or(cm.user_id = $1::uuid AND cm.role IN ('owner', 'admin', 'moderator')), false) AS can_moderate
        FROM communities c
        LEFT JOIN community_members cm ON cm.community_id = c.id
+         AND EXISTS (SELECT 1 FROM profiles visible_member
+           WHERE visible_member.user_id = cm.user_id AND visible_member.role <> 'admin')
        WHERE c.privacy IN ('public', 'private', 'restricted')
+         AND EXISTS (SELECT 1 FROM profiles visible_owner
+           WHERE visible_owner.user_id = c.owner_id AND visible_owner.role <> 'admin')
        GROUP BY c.id
        ORDER BY member_count DESC, c.created_at DESC
        LIMIT 50`,
@@ -616,7 +621,12 @@ app.get('/api/posts', async (request, response) => {
        JOIN profiles pr ON pr.user_id = p.author_id
        LEFT JOIN communities c ON c.id = p.community_id
        LEFT JOIN post_reactions r ON r.post_id = p.id
+         AND NOT EXISTS (
+           SELECT 1 FROM profiles reacting
+           WHERE reacting.user_id = r.user_id AND reacting.role = 'admin'
+         )
        WHERE p.moderation_status = 'approved'
+         AND pr.role <> 'admin'
          AND (p.community_id IS NULL OR c.privacy = 'public'
            OR EXISTS (SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = $1::uuid))
        GROUP BY p.id, pr.username, pr.full_name, pr.avatar_url
@@ -707,7 +717,8 @@ app.post('/api/people/:id/follow', requireUser, async (request, response) => {
   try {
     const { rows } = await pool.query(
       `INSERT INTO follows (follower_id, following_id)
-       SELECT $1, user_id FROM profiles WHERE user_id = $2 AND user_id <> $1
+       SELECT $1, user_id FROM profiles
+       WHERE user_id = $2 AND user_id <> $1 AND role <> 'admin'
        ON CONFLICT DO NOTHING
        RETURNING following_id`,
       [request.userId, personId.data],
@@ -724,7 +735,11 @@ app.delete('/api/people/:id/follow', requireUser, async (request, response) => {
   const personId = z.string().uuid().safeParse(request.params.id)
   if (!personId.success) return response.status(400).json({ error: 'Invalid profile ID' })
   try {
-    await pool.query('DELETE FROM follows WHERE follower_id = $1 AND following_id = $2', [request.userId, personId.data])
+    await pool.query(
+      `DELETE FROM follows WHERE follower_id = $1 AND following_id = $2
+       AND EXISTS (SELECT 1 FROM profiles WHERE user_id = $2 AND role <> 'admin')`,
+      [request.userId, personId.data],
+    )
     return response.status(204).end()
   } catch (error) {
     console.error('Could not unfollow profile', error)
@@ -749,6 +764,7 @@ app.get('/api/courses', async (request, response) => {
        LEFT JOIN lessons l ON l.module_id = m.id
        LEFT JOIN course_enrollments e ON e.course_id = c.id
        WHERE c.status = 'published'
+         AND p.role <> 'admin'
          AND ($1::text IS NULL OR c.category = $1)
          AND ($2::text IS NULL OR c.level = $2)
        GROUP BY c.id, p.username, p.full_name, p.avatar_url
@@ -770,7 +786,7 @@ app.get('/api/courses/:slug', async (request, response) => {
               c.estimated_minutes, c.is_free, c.price_cents,
               p.username AS creator_username, p.full_name AS creator_name, p.avatar_url AS creator_avatar
        FROM courses c JOIN profiles p ON p.user_id = c.creator_id
-       WHERE c.slug = $1 AND c.status = 'published'`,
+       WHERE c.slug = $1 AND c.status = 'published' AND p.role <> 'admin'`,
       [request.params.slug],
     )
     if (!rows[0]) return response.status(404).json({ error: 'Course not found' })
@@ -798,7 +814,9 @@ app.post('/api/courses/:id/enroll', requireUser, async (request, response) => {
   try {
     const { rows } = await pool.query(
       `INSERT INTO course_enrollments (course_id, user_id)
-       SELECT id, $2 FROM courses WHERE id = $1 AND status = 'published' AND is_free = true
+       SELECT course.id, $2 FROM courses course
+       JOIN profiles creator ON creator.user_id = course.creator_id AND creator.role <> 'admin'
+       WHERE course.id = $1 AND course.status = 'published' AND course.is_free = true
        ON CONFLICT (course_id, user_id) DO UPDATE SET course_id = EXCLUDED.course_id
        RETURNING course_id, user_id, progress_percent, last_lesson_id, completed_at, created_at`,
       [id.data, request.userId],
@@ -822,7 +840,7 @@ app.get('/api/me/enrollments', requireUser, async (request, response) => {
               e.progress_percent, e.last_lesson_id, e.completed_at, e.created_at AS enrolled_at
        FROM course_enrollments e JOIN courses c ON c.id = e.course_id
        JOIN profiles p ON p.user_id = c.creator_id
-       WHERE e.user_id = $1 ORDER BY e.created_at DESC`,
+       WHERE e.user_id = $1 AND p.role <> 'admin' ORDER BY e.created_at DESC`,
       [request.userId],
     )
     return response.json({ enrollments: rows })
@@ -838,7 +856,12 @@ app.post('/api/communities/:id/join', requireUser, async (request, response) => 
   try {
     const { rows } = await pool.query(
       `INSERT INTO community_members (community_id, user_id)
-       SELECT id, $2 FROM communities WHERE id = $1 AND privacy IN ('public', 'private', 'restricted')
+       SELECT id, $2 FROM communities
+       WHERE id = $1 AND privacy IN ('public', 'private', 'restricted')
+         AND EXISTS (
+           SELECT 1 FROM profiles owner
+           WHERE owner.user_id = communities.owner_id AND owner.role <> 'admin'
+         )
        ON CONFLICT (community_id, user_id) DO UPDATE SET community_id = EXCLUDED.community_id
        RETURNING community_id, user_id, joined_at`,
       [id.data, request.userId],

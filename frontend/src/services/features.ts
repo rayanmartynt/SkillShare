@@ -16,6 +16,69 @@ export type Project = {
   comment_count?: number
 }
 
+export type KycDocumentType = 'passport' | 'drivers_license' | 'national_id'
+export type KycVerification = {
+  status: 'not_submitted' | 'pending' | 'approved' | 'rejected'
+  document_type?: KycDocumentType
+  rejection_reason?: string | null
+  created_at?: string
+  reviewed_at?: string | null
+}
+
+export type AdminUser = {
+  id: string
+  email: string
+  username: string
+  full_name: string
+  role: string
+  kyc_status: KycVerification['status']
+  created_at: string
+}
+
+export type AdminKycSubmission = {
+  user_id: string
+  document_type: KycDocumentType
+  content_type: string
+  file_size: number | string
+  status: 'pending'
+  created_at: string
+  full_name: string
+  username: string
+  email: string
+}
+
+export type AdminCourseReview = {
+  id: string
+  title: string
+  description: string
+  category: string
+  level: string
+  is_free: boolean
+  price_cents: number
+  created_at: string
+  review_feedback: string | null
+  creator_name: string
+  creator_username: string
+  lesson_count: number
+}
+
+export type AdminBookReview = {
+  id: string
+  title: string
+  author_name: string
+  description: string
+  category: string
+  format: 'digital' | 'print'
+  cover_url: string | null
+  price_cents: number
+  currency_code: string
+  created_at: string
+  review_feedback: string | null
+  digital_file_name: string | null
+  seller_name: string
+  seller_username: string
+}
+
 export type Notification = {
   id: string
   kind: string
@@ -139,6 +202,7 @@ export type MarketplaceBook = {
   seller_name: string
   seller_avatar: string | null
   status?: string
+  review_feedback?: string | null
   sales_count?: number
 }
 
@@ -185,11 +249,11 @@ export async function createCourse(course: CourseDraft) {
   })
 }
 
-async function uploadMediaFile<T>(path: string, file: File, contentType: string) {
+async function uploadMediaFile<T>(path: string, file: File, contentType: string, headers: Record<string, string> = {}) {
   const response = await fetch(`/api${path}`, {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': contentType, 'X-File-Name': encodeURIComponent(file.name) },
+    headers: { 'Content-Type': contentType, 'X-File-Name': encodeURIComponent(file.name), ...headers },
     body: file,
   })
   if (!response.ok) {
@@ -209,6 +273,75 @@ export async function uploadDigitalBook(file: File) {
   if (!['application/pdf', 'application/epub+zip'].includes(file.type)) throw new Error('Choose a PDF or EPUB book file')
   if (file.size > 25 * 1024 * 1024) throw new Error('Book file must be 25 MB or smaller')
   return uploadMediaFile<{ id: string; fileName: string }>('/books/files', file, file.type)
+}
+
+export async function getMyKycVerification() {
+  const result = await request<{ verification: KycVerification }>('/me/kyc')
+  return result.verification
+}
+
+export async function uploadKycDocument(documentType: KycDocumentType, file: File) {
+  if (!['image/jpeg', 'image/png', 'application/pdf'].includes(file.type)) {
+    throw new Error('Choose a JPG, PNG, or PDF document')
+  }
+  if (file.size > 10 * 1024 * 1024) throw new Error('Identity document must be 10 MB or smaller')
+  return uploadMediaFile<{ verification: KycVerification }>(
+    '/me/kyc/document',
+    file,
+    file.type,
+    { 'X-Document-Type': documentType },
+  )
+}
+
+export function getAdminKycDocumentUrl(userId: string) {
+  return `/api/admin/kyc/${encodeURIComponent(userId)}/document`
+}
+
+export async function listAdminUsers(offset = 0, limit = 50) {
+  return request<{ users: AdminUser[]; total: number }>(`/admin/users?limit=${limit}&offset=${offset}`)
+}
+
+export async function listAdminKycSubmissions() {
+  const result = await request<{ submissions: AdminKycSubmission[] }>('/admin/kyc')
+  return result.submissions
+}
+
+export async function reviewKycDocument(userId: string, status: 'approved' | 'rejected', rejectionReason?: string) {
+  return request(`/admin/kyc/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status, rejectionReason }),
+  })
+}
+
+export async function listAdminCourseReviews() {
+  const result = await request<{ courses: AdminCourseReview[] }>('/admin/reviews/courses')
+  return result.courses
+}
+
+export async function getAdminCourseReview(courseId: string) {
+  return request<{ course: Pick<AdminCourseReview, 'id' | 'title' | 'description' | 'category' | 'level' | 'is_free' | 'price_cents'> & {
+    modules: Array<{
+      id: string
+      title: string
+      lessons: Array<{ id: string; title: string; content_type: string; notes: string; video_url: string | null }>
+    }>
+  } }>(`/admin/reviews/courses/${encodeURIComponent(courseId)}`)
+}
+
+export async function listAdminBookReviews() {
+  const result = await request<{ books: AdminBookReview[] }>('/admin/reviews/books')
+  return result.books
+}
+
+export function getAdminBookFileUrl(bookId: string) {
+  return `/api/admin/reviews/books/${encodeURIComponent(bookId)}/file`
+}
+
+export async function reviewMarketplaceContent(kind: 'courses' | 'books', id: string, status: 'approved' | 'rejected', feedback?: string) {
+  return request(`/admin/reviews/${kind}/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status, feedback }),
+  })
 }
 
 export async function uploadMessageAttachment(conversationId: string, file: File) {
@@ -232,7 +365,7 @@ export async function uploadMessageAttachment(conversationId: string, file: File
 }
 
 export async function listCreatedCourses() {
-  const result = await request<{ courses: (Course & { status: string })[] }>('/me/courses')
+  const result = await request<{ courses: (Course & { status: string; review_feedback: string | null })[] }>('/me/courses')
   return result.courses
 }
 
@@ -295,6 +428,16 @@ export async function startMarketplaceCheckout(productType: 'course' | 'book', p
   })
 }
 
+export async function startMarketplacePayment(orderId: string, payment: {
+  method: 'card' | 'orange_money' | 'afrimoney'
+  payerPhone?: string
+}) {
+  return request<{ checkoutUrl?: string; paymentCode?: string; payerPhone?: string; provider?: string }>(
+    `/marketplace/orders/${encodeURIComponent(orderId)}/payment`,
+    { method: 'POST', body: JSON.stringify(payment) },
+  )
+}
+
 export async function listMarketplaceOrders() {
   const result = await request<{ orders: MarketplaceOrder[] }>('/me/marketplace/orders')
   return result.orders
@@ -315,6 +458,7 @@ export async function getMarketplaceOrder(orderId: string) {
     currency_code: string
     product_title: string
     seller_name: string
+    seller_phone: string | null
     book_format: 'digital' | 'print' | null
   } }>(`/marketplace/orders/${encodeURIComponent(orderId)}`)
   return result.order

@@ -13,6 +13,15 @@ const privateMediaDirectory = fileURLToPath(new URL('./private-media/', import.m
 const bookFilesDirectory = join(privateMediaDirectory, 'books')
 const videoFilesDirectory = join(privateMediaDirectory, 'videos')
 const messageFilesDirectory = join(privateMediaDirectory, 'messages')
+const kycFilesDirectory = join(privateMediaDirectory, 'kyc')
+const kycDocumentTypes = new Map([
+  ['image/jpeg', { extension: 'jpg', matches: (bytes) => bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff }],
+  ['image/png', {
+    extension: 'png',
+    matches: (bytes) => bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+  }],
+  ['application/pdf', { extension: 'pdf', matches: (bytes) => bytes.subarray(0, 5).toString() === '%PDF-' }],
+])
 const imageTypes = new Map([
   ['image/jpeg', { extension: 'jpg', matches: (bytes) => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff }],
   ['image/png', { extension: 'png', matches: (bytes) => bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) }],
@@ -91,7 +100,11 @@ const errorResponse = (response, error, message) => {
 }
 
 function monimeConfig() {
-  const { MONIME_ACCESS_TOKEN, MONIME_API_TOKEN, MONIME_SPACE_ID, MONIME_WEBHOOK_SECRET, MONIME_WALLET_PROVIDER_ID, API_PUBLIC_ORIGIN } = process.env
+  const {
+    MONIME_ACCESS_TOKEN, MONIME_API_TOKEN, MONIME_SPACE_ID, MONIME_WEBHOOK_SECRET,
+    MONIME_WALLET_PROVIDER_ID, MONIME_ORANGE_MONEY_PROVIDER_ID, MONIME_AFRIMONEY_PROVIDER_ID,
+    API_PUBLIC_ORIGIN,
+  } = process.env
   const apiToken = MONIME_ACCESS_TOKEN ?? MONIME_API_TOKEN
   if (!apiToken || !MONIME_SPACE_ID) return null
   return {
@@ -99,6 +112,8 @@ function monimeConfig() {
     spaceId: MONIME_SPACE_ID,
     webhookSecret: MONIME_WEBHOOK_SECRET,
     walletProviderId: MONIME_WALLET_PROVIDER_ID,
+    orangeMoneyProviderId: MONIME_ORANGE_MONEY_PROVIDER_ID,
+    afrimoneyProviderId: MONIME_AFRIMONEY_PROVIDER_ID,
     apiOrigin: (process.env.MONIME_API_ORIGIN ?? 'https://api.monime.io').replace(/\/+$/, ''),
     publicApiOrigin: API_PUBLIC_ORIGIN?.replace(/\/+$/, ''),
     appOrigin: (process.env.APP_ORIGIN ?? 'http://localhost:5173').replace(/\/+$/, ''),
@@ -203,6 +218,345 @@ function safeOriginalFileName(header, fallback) {
 
 export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
   const router = Router()
+  const requireAdmin = async (request, response, next) => {
+    try {
+      const { rows } = await pool.query(
+        "SELECT 1 FROM profiles WHERE user_id = $1 AND role = 'admin'",
+        [request.userId],
+      )
+      if (!rows[0]) return response.status(403).json({ error: 'Administrator access required' })
+      return next()
+    } catch (error) {
+      return errorResponse(response, error, 'Could not verify administrator access')
+    }
+  }
+  const hideAdminConversation = async (request, response, next) => {
+    const conversationId = uuidSchema.safeParse(request.params.id)
+    if (!conversationId.success) return next()
+    try {
+      const { rows } = await pool.query(
+        `SELECT 1
+         FROM conversation_members member
+         JOIN profiles profile ON profile.user_id = member.user_id
+         WHERE member.conversation_id = $1 AND profile.role = 'admin'
+         LIMIT 1`,
+        [conversationId.data],
+      )
+      if (rows[0]) return response.status(404).json({ error: 'Conversation not found' })
+      return next()
+    } catch (error) {
+      return errorResponse(response, error, 'Could not verify conversation access')
+    }
+  }
+  const requireKycApproval = async (request, response, next) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT profile.role, document.status AS kyc_status
+         FROM profiles profile
+         LEFT JOIN user_kyc_documents document ON document.user_id = profile.user_id
+         WHERE profile.user_id = $1`,
+        [request.userId],
+      )
+      if (rows[0]?.role === 'admin' || rows[0]?.kyc_status === 'approved') return next()
+      return response.status(403).json({ error: 'Submit your identity document in Profile and wait for admin verification before buying or publishing.' })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not verify identity status')
+    }
+  }
+
+  router.get('/me/kyc', requireUser, async (request, response) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT document_type, status, rejection_reason, created_at, reviewed_at
+         FROM user_kyc_documents WHERE user_id = $1`,
+        [request.userId],
+      )
+      return response.json({ verification: rows[0] ?? { status: 'not_submitted' } })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load identity verification status')
+    }
+  })
+
+  router.post('/me/kyc/document', requireUser,
+    express.raw({ type: [...kycDocumentTypes.keys()], limit: '10mb' }),
+    async (request, response) => {
+      if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
+        return response.status(400).json({ error: 'Choose a JPG, PNG, or PDF identity document' })
+      }
+      const documentType = z.enum(['passport', 'drivers_license', 'national_id']).safeParse(request.get('x-document-type'))
+      if (!documentType.success) return response.status(400).json({ error: 'Choose passport, driver license, or national ID' })
+      const contentType = request.get('content-type')?.split(';')[0] ?? ''
+      const fileType = kycDocumentTypes.get(contentType)
+      if (!fileType?.matches(request.body)) return response.status(415).json({ error: 'Document contents do not match a supported JPG, PNG, or PDF file' })
+      if (request.body.length > 10 * 1024 * 1024) return response.status(413).json({ error: 'Identity document must be 10 MB or smaller' })
+
+      const client = await pool.connect()
+      let writtenPath = ''
+      let previousStorageKey = ''
+      try {
+        await client.query('BEGIN')
+        const { rows: currentRows } = await client.query(
+          'SELECT status, storage_key FROM user_kyc_documents WHERE user_id = $1 FOR UPDATE',
+          [request.userId],
+        )
+        const current = currentRows[0]
+        if (current?.status === 'approved') {
+          await client.query('ROLLBACK')
+          return response.status(409).json({ error: 'Your identity is already verified. Contact support if it needs to be changed.' })
+        }
+        if (current?.status === 'pending') {
+          await client.query('ROLLBACK')
+          return response.status(409).json({ error: 'Your identity document is already awaiting review.' })
+        }
+        await mkdir(kycFilesDirectory, { recursive: true })
+        const id = randomUUID()
+        const storageKey = `${id}.${fileType.extension}`
+        writtenPath = join(kycFilesDirectory, storageKey)
+        previousStorageKey = current?.storage_key ?? ''
+        await writeFile(writtenPath, request.body, { flag: 'wx' })
+        await client.query(
+          `INSERT INTO user_kyc_documents (
+             user_id, document_type, storage_key, original_name, content_type, file_size,
+             status, rejection_reason, reviewed_by, reviewed_at, updated_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, 'pending', NULL, NULL, NULL, now())
+           ON CONFLICT (user_id) DO UPDATE SET
+             document_type = EXCLUDED.document_type,
+             storage_key = EXCLUDED.storage_key,
+             original_name = EXCLUDED.original_name,
+             content_type = EXCLUDED.content_type,
+             file_size = EXCLUDED.file_size,
+             status = 'pending',
+             rejection_reason = NULL,
+             reviewed_by = NULL,
+             reviewed_at = NULL,
+             updated_at = now()`,
+          [request.userId, documentType.data, storageKey, `identity-document.${fileType.extension}`, contentType, request.body.length],
+        )
+        await client.query('COMMIT')
+        if (previousStorageKey) {
+          try {
+            await unlink(join(kycFilesDirectory, previousStorageKey))
+          } catch (error) {
+            console.error('Could not remove replaced identity document', error)
+          }
+        }
+        return response.status(201).json({ verification: { status: 'pending', document_type: documentType.data } })
+      } catch (error) {
+        await client.query('ROLLBACK')
+        if (writtenPath) {
+          try {
+            await unlink(writtenPath)
+          } catch (cleanupError) {
+            console.error('Could not remove failed identity document upload', cleanupError)
+          }
+        }
+        return errorResponse(response, error, 'Could not save identity document')
+      } finally {
+        client.release()
+      }
+    })
+
+  router.get('/admin/users', requireUser, requireAdmin, async (request, response) => {
+    const parsed = z.object({
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      offset: z.coerce.number().int().min(0).default(0),
+    }).safeParse(request.query)
+    if (!parsed.success) return response.status(400).json({ error: 'Invalid user page' })
+    try {
+      const [usersResult, countResult] = await Promise.all([
+        pool.query(
+          `SELECT user_row.id, user_row.email, user_row.created_at,
+                  profile.username, profile.full_name, profile.role,
+                  COALESCE(document.status, 'not_submitted') AS kyc_status
+           FROM users user_row
+           JOIN profiles profile ON profile.user_id = user_row.id
+           LEFT JOIN user_kyc_documents document ON document.user_id = user_row.id
+           ORDER BY user_row.created_at DESC
+           LIMIT $1 OFFSET $2`,
+          [parsed.data.limit, parsed.data.offset],
+        ),
+        pool.query('SELECT count(*)::int AS total FROM users'),
+      ])
+      return response.json({ users: usersResult.rows, total: countResult.rows[0].total })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load users')
+    }
+  })
+
+  router.get('/admin/kyc', requireUser, requireAdmin, async (_request, response) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT document.user_id, document.document_type, document.content_type,
+                document.file_size, document.status, document.rejection_reason,
+                document.created_at, profile.full_name, profile.username, user_row.email
+         FROM user_kyc_documents document
+         JOIN profiles profile ON profile.user_id = document.user_id
+         JOIN users user_row ON user_row.id = document.user_id
+         WHERE document.status = 'pending'
+         ORDER BY document.created_at ASC`,
+      )
+      return response.json({ submissions: rows })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load identity reviews')
+    }
+  })
+
+  router.get('/admin/kyc/:userId/document', requireUser, requireAdmin, async (request, response) => {
+    const userId = uuidSchema.safeParse(request.params.userId)
+    if (!userId.success) return response.status(400).json({ error: 'Invalid user ID' })
+    try {
+      const { rows } = await pool.query(
+        `SELECT storage_key, original_name, content_type, file_size
+         FROM user_kyc_documents WHERE user_id = $1`,
+        [userId.data],
+      )
+      if (!rows[0]) return response.status(404).json({ error: 'Identity document not found' })
+      response.set('Referrer-Policy', 'no-referrer')
+      return streamPrivateFile(response, rows[0], kycFilesDirectory, { attachment: true })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load identity document')
+    }
+  })
+
+  router.patch('/admin/kyc/:userId', requireUser, requireAdmin, async (request, response) => {
+    const userId = uuidSchema.safeParse(request.params.userId)
+    const parsed = z.object({
+      status: z.enum(['approved', 'rejected']),
+      rejectionReason: z.string().trim().max(1000).optional(),
+    }).strict().safeParse(request.body)
+    if (!userId.success || !parsed.success || (parsed.data.status === 'rejected' && !parsed.data.rejectionReason)) {
+      return response.status(400).json({ error: 'Choose approve or provide a reason for rejection' })
+    }
+    try {
+      const { rows } = await pool.query(
+        `UPDATE user_kyc_documents
+         SET status = $2, rejection_reason = $3, reviewed_by = $4, reviewed_at = now(), updated_at = now()
+         WHERE user_id = $1 AND status = 'pending'
+         RETURNING user_id, status`,
+        [userId.data, parsed.data.status, parsed.data.status === 'rejected' ? parsed.data.rejectionReason : null, request.userId],
+      )
+      if (!rows[0]) return response.status(404).json({ error: 'Pending identity review not found' })
+      return response.json({ verification: rows[0] })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not review identity document')
+    }
+  })
+
+  router.get('/admin/reviews/courses', requireUser, requireAdmin, async (_request, response) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT course.id, course.title, course.description, course.category, course.level,
+                course.is_free, course.price_cents, course.created_at, course.review_feedback,
+                profile.full_name AS creator_name, profile.username AS creator_username,
+                count(lesson.id)::int AS lesson_count
+         FROM courses course
+         JOIN profiles profile ON profile.user_id = course.creator_id
+         LEFT JOIN course_modules module ON module.course_id = course.id
+         LEFT JOIN lessons lesson ON lesson.module_id = module.id
+         WHERE course.status = 'pending_review'
+         GROUP BY course.id, profile.full_name, profile.username
+         ORDER BY course.created_at ASC`,
+      )
+      return response.json({ courses: rows })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load course reviews')
+    }
+  })
+
+  router.get('/admin/reviews/courses/:id', requireUser, requireAdmin, async (request, response) => {
+    const id = uuidSchema.safeParse(request.params.id)
+    if (!id.success) return response.status(400).json({ error: 'Invalid course ID' })
+    try {
+      const { rows: courseRows } = await pool.query(
+        `SELECT id, title, description, category, level, is_free, price_cents
+         FROM courses WHERE id = $1 AND status = 'pending_review'`,
+        [id.data],
+      )
+      if (!courseRows[0]) return response.status(404).json({ error: 'Course review not found' })
+      const { rows: modules } = await pool.query(
+        `SELECT module.id, module.title, module.sort_order,
+                COALESCE(json_agg(json_build_object(
+                  'id', lesson.id, 'title', lesson.title, 'content_type', lesson.content_type,
+                  'notes', lesson.notes, 'video_url', lesson.video_url, 'sort_order', lesson.sort_order
+                ) ORDER BY lesson.sort_order) FILTER (WHERE lesson.id IS NOT NULL), '[]'::json) AS lessons
+         FROM course_modules module
+         LEFT JOIN lessons lesson ON lesson.module_id = module.id
+         WHERE module.course_id = $1
+         GROUP BY module.id
+         ORDER BY module.sort_order`,
+        [id.data],
+      )
+      return response.json({ course: { ...courseRows[0], modules } })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load course review details')
+    }
+  })
+
+  router.get('/admin/reviews/books', requireUser, requireAdmin, async (_request, response) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT book.id, book.title, book.author_name, book.description, book.category,
+                book.format, book.cover_url, book.price_cents, book.currency_code,
+                book.created_at, book.review_feedback, file.original_name AS digital_file_name,
+                profile.full_name AS seller_name, profile.username AS seller_username
+         FROM marketplace_books book
+         JOIN profiles profile ON profile.user_id = book.seller_id
+         LEFT JOIN digital_book_files file ON file.id = book.digital_file_id
+         WHERE book.status = 'pending_review'
+         ORDER BY book.created_at ASC`,
+      )
+      return response.json({ books: rows })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load book reviews')
+    }
+  })
+
+  router.get('/admin/reviews/books/:id/file', requireUser, requireAdmin, async (request, response) => {
+    const id = uuidSchema.safeParse(request.params.id)
+    if (!id.success) return response.status(400).json({ error: 'Invalid book ID' })
+    try {
+      const { rows } = await pool.query(
+        `SELECT file.storage_key, file.original_name, file.content_type, file.file_size
+         FROM marketplace_books book JOIN digital_book_files file ON file.id = book.digital_file_id
+         WHERE book.id = $1 AND book.status = 'pending_review'`,
+        [id.data],
+      )
+      if (!rows[0]) return response.status(404).json({ error: 'Book file not found' })
+      return streamPrivateFile(response, rows[0], bookFilesDirectory, { attachment: true })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not load book review file')
+    }
+  })
+
+  router.patch('/admin/reviews/:kind/:id', requireUser, requireAdmin, async (request, response) => {
+    const id = uuidSchema.safeParse(request.params.id)
+    const parsed = z.object({
+      status: z.enum(['approved', 'rejected']),
+      feedback: z.string().trim().max(1000).optional(),
+    }).strict().safeParse(request.body)
+    if (!id.success || !parsed.success || (parsed.data.status === 'rejected' && !parsed.data.feedback)) {
+      return response.status(400).json({ error: 'Choose approve or provide feedback for rejection' })
+    }
+    if (request.params.kind !== 'courses' && request.params.kind !== 'books') {
+      return response.status(400).json({ error: 'Invalid review type' })
+    }
+    const table = request.params.kind === 'courses' ? 'courses' : 'marketplace_books'
+    const publishedStatus = parsed.data.status === 'approved' ? 'published' : 'rejected'
+    try {
+      const { rows } = await pool.query(
+        `UPDATE ${table}
+         SET status = $2, review_feedback = $3, updated_at = now()
+         WHERE id = $1 AND status = 'pending_review'
+         RETURNING id, status`,
+        [id.data, publishedStatus, parsed.data.status === 'rejected' ? parsed.data.feedback : null],
+      )
+      if (!rows[0]) return response.status(404).json({ error: 'Pending content review not found' })
+      return response.json({ item: rows[0] })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not review marketplace content')
+    }
+  })
 
   router.post('/uploads/videos', requireUser, express.raw({ type: ['video/mp4', 'video/webm'], limit: '100mb' }), async (request, response) => {
     if (!Buffer.isBuffer(request.body) || request.body.length === 0) return response.status(400).json({ error: 'Choose an MP4 or WebM video file' })
@@ -242,6 +596,9 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          FROM course_video_files video
          WHERE video.id = $1 AND (
            video.owner_id = $2 OR EXISTS (
+             SELECT 1 FROM profiles admin_profile
+             WHERE admin_profile.user_id = $2 AND admin_profile.role = 'admin'
+           ) OR EXISTS (
              SELECT 1 FROM lessons lesson
              JOIN course_modules module ON module.id = lesson.module_id
              JOIN courses course ON course.id = module.course_id
@@ -274,7 +631,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
-  router.post('/conversations/:id/attachments', requireUser, express.raw({ type: [...messageAttachmentTypes.keys()], limit: '100mb' }), async (request, response) => {
+  router.post('/conversations/:id/attachments', requireUser, hideAdminConversation, express.raw({ type: [...messageAttachmentTypes.keys()], limit: '100mb' }), async (request, response) => {
     const conversationId = uuidSchema.safeParse(request.params.id)
     if (!conversationId.success) return response.status(400).json({ error: 'Invalid conversation ID' })
     if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
@@ -335,6 +692,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
         `SELECT p.user_id AS id, p.username, p.full_name, p.avatar_url, p.headline
          FROM profiles p
          WHERE p.user_id <> $1
+           AND p.role <> 'admin'
            AND NOT EXISTS (
              SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id
            )
@@ -355,7 +713,8 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
       const { rows } = await pool.query(
         `SELECT user_id AS id, username, full_name, avatar_url, headline, bio
          FROM profiles
-         WHERE user_id <> $1 AND (username ILIKE $2 OR full_name ILIKE $2)
+         WHERE user_id <> $1 AND role <> 'admin'
+           AND (username ILIKE $2 OR full_name ILIKE $2)
          ORDER BY full_name LIMIT 20`,
         [request.userId, `%${query.data}%`],
       )
@@ -388,8 +747,12 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
                   SELECT 1 FROM follows
                   WHERE follower_id = $2 AND following_id = profile.user_id
                 ) AS is_following,
-                (SELECT count(*)::int FROM follows WHERE following_id = profile.user_id) AS follower_count,
-                (SELECT count(*)::int FROM follows WHERE follower_id = profile.user_id) AS following_count,
+                (SELECT count(*)::int
+                 FROM follows connection JOIN profiles public_follower ON public_follower.user_id = connection.follower_id
+                 WHERE connection.following_id = profile.user_id AND public_follower.role <> 'admin') AS follower_count,
+                (SELECT count(*)::int
+                FROM follows connection JOIN profiles public_following ON public_following.user_id = connection.following_id
+                WHERE connection.follower_id = profile.user_id AND public_following.role <> 'admin') AS following_count,
                 COALESCE((
                   SELECT json_agg(json_build_object('name', skill.name, 'proficiency', profile_skill.proficiency)
                                   ORDER BY skill.name)
@@ -398,7 +761,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
                   WHERE profile_skill.profile_id = profile.user_id
                 ), '[]'::json) AS skills
          FROM profiles profile
-         WHERE profile.username = $1`,
+         WHERE profile.username = $1 AND profile.role <> 'admin'`,
         [username.data, viewerId],
       )
       const profile = rows[0]
@@ -420,6 +783,10 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          JOIN profiles author ON author.user_id = post.author_id
          LEFT JOIN communities community ON community.id = post.community_id
          LEFT JOIN post_reactions reaction ON reaction.post_id = post.id
+           AND NOT EXISTS (
+             SELECT 1 FROM profiles reacting
+             WHERE reacting.user_id = reaction.user_id AND reacting.role = 'admin'
+           )
          WHERE post.author_id = $1
            AND post.moderation_status = 'approved'
            AND (post.community_id IS NULL OR community.privacy = 'public'
@@ -449,7 +816,10 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     const targetColumn = direction === 'followers' ? 'following_id' : 'follower_id'
     const personColumn = direction === 'followers' ? 'follower_id' : 'following_id'
     try {
-      const { rows: profiles } = await pool.query('SELECT user_id FROM profiles WHERE username = $1', [username.data])
+      const { rows: profiles } = await pool.query(
+        "SELECT user_id FROM profiles WHERE username = $1 AND role <> 'admin'",
+        [username.data],
+      )
       if (!profiles[0]) return response.status(404).json({ error: 'Profile not found' })
       const profileId = profiles[0].user_id
       const [{ rows: people }, { rows: counts }] = await Promise.all([
@@ -457,12 +827,17 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
           `SELECT person.user_id AS id, person.username, person.full_name, person.avatar_url
            FROM follows connection
            JOIN profiles person ON person.user_id = connection.${personColumn}
-           WHERE connection.${targetColumn} = $1
+           WHERE connection.${targetColumn} = $1 AND person.role <> 'admin'
            ORDER BY person.full_name, person.username
            LIMIT $2 OFFSET $3`,
           [profileId, pagination.data.limit, pagination.data.offset],
         ),
-        pool.query(`SELECT count(*)::int AS total FROM follows WHERE ${targetColumn} = $1`, [profileId]),
+        pool.query(
+          `SELECT count(*)::int AS total FROM follows connection
+           JOIN profiles person ON person.user_id = connection.${personColumn}
+           WHERE connection.${targetColumn} = $1 AND person.role <> 'admin'`,
+          [profileId],
+        ),
       ])
       return response.json({ people, total: counts[0].total })
     } catch (error) {
@@ -489,6 +864,10 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          FROM course_roadmaps roadmap
          LEFT JOIN course_roadmap_courses roadmap_course ON roadmap_course.roadmap_id = roadmap.id
          LEFT JOIN courses course ON course.id = roadmap_course.course_id AND course.status = 'published'
+           AND EXISTS (
+             SELECT 1 FROM profiles visible_creator
+             WHERE visible_creator.user_id = course.creator_id AND visible_creator.role <> 'admin'
+           )
          GROUP BY roadmap.id
          ORDER BY roadmap.title`,
       )
@@ -560,6 +939,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     try {
       const { rows } = await pool.query(
         `SELECT c.id, c.title, c.slug, c.description, c.category, c.level, c.status, c.cover_url,
+               c.review_feedback,
                 c.estimated_minutes, c.is_free, c.price_cents, c.created_at,
                 count(l.id)::int AS lesson_count
          FROM courses c
@@ -650,7 +1030,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
                 seller.avatar_url AS seller_avatar
          FROM marketplace_books book
          JOIN profiles seller ON seller.user_id = book.seller_id
-         WHERE book.status = 'published'
+         WHERE book.status = 'published' AND seller.role <> 'admin'
          ORDER BY book.created_at DESC
          LIMIT 100`,
       )
@@ -665,7 +1045,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
       const { rows } = await pool.query(
         `SELECT book.id, book.title, book.author_name, book.description, book.category,
                 book.format, book.cover_url, book.price_cents, book.currency_code, book.status,
-                book.created_at, count(order_row.id)::int AS sales_count
+                book.created_at, book.review_feedback, count(order_row.id)::int AS sales_count
          FROM marketplace_books book
          LEFT JOIN marketplace_orders order_row
            ON order_row.book_id = book.id AND order_row.status = 'paid'
@@ -680,7 +1060,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
-  router.post('/books', requireUser, async (request, response) => {
+  router.post('/books', requireUser, requireKycApproval, async (request, response) => {
     const parsed = bookSchema.safeParse(request.body)
     if (!parsed.success) return response.status(400).json({ error: 'Invalid book details', details: parsed.error.flatten().fieldErrors })
     try {
@@ -701,7 +1081,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
            seller_id, title, author_name, description, category, format, cover_url,
            digital_file_id, price_cents, currency_code, status
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'published')
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending_review')
          RETURNING id, title, status`,
         [request.userId, book.title, book.authorName, book.description, book.category,
           book.format, book.coverUrl, book.digitalFileId ?? null, book.priceCents, currencyCode],
@@ -720,7 +1100,12 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
         `SELECT file.storage_key, file.original_name, file.content_type, file.file_size
          FROM marketplace_books book
          JOIN digital_book_files file ON file.id = book.digital_file_id
-         WHERE book.id = $1 AND (
+         WHERE book.id = $1
+           AND EXISTS (
+             SELECT 1 FROM profiles seller
+             WHERE seller.user_id = book.seller_id AND seller.role <> 'admin'
+           )
+           AND (
            book.seller_id = $2 OR EXISTS (
              SELECT 1 FROM marketplace_orders order_row
              WHERE order_row.book_id = book.id AND order_row.buyer_id = $2 AND order_row.status = 'paid'
@@ -755,6 +1140,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          JOIN profiles buyer_side ON buyer_side.user_id = order_row.buyer_id
          JOIN profiles seller_side ON seller_side.user_id = order_row.seller_id
          WHERE (order_row.buyer_id = $1 OR order_row.seller_id = $1)
+           AND seller_side.role <> 'admin'
            AND NOT EXISTS (
              SELECT 1 FROM marketplace_order_hidden_for hidden
              WHERE hidden.order_id = order_row.id AND hidden.user_id = $1
@@ -797,12 +1183,14 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
                 order_row.amount_cents, order_row.currency_code, order_row.status,
                 order_row.payout_status, order_row.created_at, order_row.paid_at,
                 COALESCE(course.title, book.title) AS product_title,
-                seller.full_name AS seller_name, book.format AS book_format
+                seller.full_name AS seller_name, payout.wallet_phone AS seller_phone,
+                book.format AS book_format
          FROM marketplace_orders order_row
          LEFT JOIN courses course ON course.id = order_row.course_id
          LEFT JOIN marketplace_books book ON book.id = order_row.book_id
          JOIN profiles seller ON seller.user_id = order_row.seller_id
-         WHERE order_row.id = $1 AND order_row.buyer_id = $2`,
+         LEFT JOIN seller_payout_profiles payout ON payout.user_id = order_row.seller_id
+         WHERE order_row.id = $1 AND order_row.buyer_id = $2 AND seller.role <> 'admin'`,
         [id.data, request.userId],
       )
       if (!rows[0]) return response.status(404).json({ error: 'Order not found' })
@@ -863,7 +1251,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
-  router.post('/marketplace/checkout', requireUser, async (request, response) => {
+  router.post('/marketplace/checkout', requireUser, requireKycApproval, async (request, response) => {
     const parsed = z.object({
       productType: z.enum(['course', 'book']),
       productId: z.string().uuid(),
@@ -891,6 +1279,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
           `SELECT course.id, course.creator_id AS seller_id, course.title,
                   course.price_cents, course.is_free
            FROM courses course
+           JOIN profiles creator ON creator.user_id = course.creator_id AND creator.role <> 'admin'
            WHERE course.id = $1 AND course.status = 'published'`,
           [parsed.data.productId],
         )
@@ -907,6 +1296,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
         const { rows } = await pool.query(
           `SELECT book.id, book.seller_id, book.title, book.price_cents, book.format
            FROM marketplace_books book
+           JOIN profiles seller ON seller.user_id = book.seller_id AND seller.role <> 'admin'
            WHERE book.id = $1 AND book.status = 'published'`,
           [parsed.data.productId],
         )
@@ -955,35 +1345,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
           testMode: true,
         })
       }
-      const checkout = await monimeRequest('/v1/checkout-sessions', {
-        method: 'POST',
-        idempotencyKey: `skillshare-order-${order.id}`,
-        body: {
-          name: `SkillShare: ${product.title}`.slice(0, 150),
-          description: `Marketplace order ${order.id}`,
-          reference: order.id,
-          successUrl: `${config.publicApiOrigin}/api/monime/success?orderId=${encodeURIComponent(order.id)}`,
-          cancelUrl: `${config.appOrigin}/?checkout=cancelled&orderId=${encodeURIComponent(order.id)}`,
-          lineItems: [{
-            type: 'custom',
-            name: product.title.slice(0, 150),
-            quantity: 1,
-            price: { currency: currencyCode, value: amountCents },
-          }],
-          brandingOptions: { primaryColor: '#6558d9' },
-          metadata: { orderId: order.id, platform: 'skillshare' },
-        },
-      })
-      if (typeof checkout.redirectUrl !== 'string' || !/^https:\/\//i.test(checkout.redirectUrl)) {
-        throw new Error('Monime did not return a secure checkout URL')
-      }
-      await pool.query(
-        `UPDATE marketplace_orders
-         SET monime_session_id = $2, checkout_url = $3
-         WHERE id = $1 AND status = 'pending'`,
-        [order.id, checkout.id, checkout.redirectUrl],
-      )
-      return response.status(201).json({ orderId: order.id, checkoutUrl: checkout.redirectUrl })
+      return response.status(201).json({ orderId: order.id, checkoutUrl: null })
     } catch (error) {
       if (order?.id) await pool.query(
         `UPDATE marketplace_orders SET status = 'failed'
@@ -991,6 +1353,136 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
         [order.id],
       )
       return errorResponse(response, error, 'Could not start Monime checkout')
+    }
+  })
+
+  router.post('/marketplace/orders/:id/payment', requireUser, async (request, response) => {
+    if (marketplaceTestMode) return response.status(404).json({ error: 'Real payment methods are unavailable in local test checkout' })
+    const id = uuidSchema.safeParse(request.params.id)
+    if (!id.success) return response.status(400).json({ error: 'Invalid marketplace order' })
+    const parsed = z.object({
+      method: z.enum(['card', 'orange_money', 'afrimoney']),
+      payerPhone: z.string().trim().optional(),
+    }).strict().safeParse(request.body)
+    if (!parsed.success) return response.status(400).json({ error: 'Choose a supported payment method' })
+
+    try {
+      const { rows } = await pool.query(
+        `SELECT order_row.id, order_row.status, order_row.amount_cents, order_row.currency_code,
+                order_row.product_type, order_row.monime_session_id, order_row.monime_payment_code_id,
+                COALESCE(course.title, book.title) AS product_title,
+                buyer.full_name AS buyer_name, seller.full_name AS seller_name,
+                payout.wallet_phone AS seller_phone
+         FROM marketplace_orders order_row
+         LEFT JOIN courses course ON course.id = order_row.course_id
+         LEFT JOIN marketplace_books book ON book.id = order_row.book_id
+         JOIN profiles buyer ON buyer.user_id = order_row.buyer_id
+         JOIN profiles seller ON seller.user_id = order_row.seller_id
+         LEFT JOIN seller_payout_profiles payout ON payout.user_id = order_row.seller_id
+         WHERE order_row.id = $1 AND order_row.buyer_id = $2 AND seller.role <> 'admin'`,
+        [id.data, request.userId],
+      )
+      const order = rows[0]
+      if (!order) return response.status(404).json({ error: 'Order not found' })
+      if (order.status !== 'pending') return response.status(409).json({ error: 'This order is no longer awaiting payment' })
+      if (order.monime_session_id || order.monime_payment_code_id) {
+        return response.status(409).json({ error: 'A payment has already been started for this order' })
+      }
+      if (!order.seller_phone) return response.status(409).json({ error: 'The seller has not completed payout setup yet' })
+
+      const config = monimeConfig()
+      if (!config?.webhookSecret || !config.publicApiOrigin
+        || config.webhookSecret.length < 32 || config.webhookSecret.length > 100) {
+        return response.status(503).json({ error: 'Marketplace payments are not fully configured on the server' })
+      }
+      const lineItems = [{
+        type: 'custom',
+        name: order.product_title.slice(0, 150),
+        quantity: 1,
+        price: { currency: order.currency_code, value: order.amount_cents },
+      }]
+
+      if (parsed.data.method === 'card') {
+        const checkout = await monimeRequest('/v1/checkout-sessions', {
+          method: 'POST',
+          idempotencyKey: `skillshare-order-${order.id}`,
+          body: {
+            name: `SkillShare: ${order.product_title}`.slice(0, 150),
+            description: `Marketplace order ${order.id}`,
+            reference: order.id,
+            successUrl: `${config.publicApiOrigin}/api/monime/success?orderId=${encodeURIComponent(order.id)}`,
+            cancelUrl: `${config.appOrigin}/?checkout=cancelled&orderId=${encodeURIComponent(order.id)}`,
+            lineItems,
+            paymentOptions: {
+              card: { disable: false },
+              bank: { disable: true },
+              momo: { disable: true },
+              wallet: { disable: true },
+            },
+            brandingOptions: { primaryColor: '#6558d9' },
+            metadata: { orderId: order.id, platform: 'skillshare' },
+          },
+        })
+        if (typeof checkout.redirectUrl !== 'string' || !/^https:\/\//i.test(checkout.redirectUrl)) {
+          throw new Error('Monime did not return a secure checkout URL')
+        }
+        await pool.query(
+          `UPDATE marketplace_orders SET monime_session_id = $2, checkout_url = $3
+           WHERE id = $1 AND status = 'pending'`,
+          [order.id, checkout.id, checkout.redirectUrl],
+        )
+        return response.json({ checkoutUrl: checkout.redirectUrl })
+      }
+
+      const providerId = parsed.data.method === 'orange_money'
+        ? config.orangeMoneyProviderId : config.afrimoneyProviderId
+      if (!providerId) {
+        return response.status(503).json({
+          error: `Configure the Monime ${parsed.data.method === 'orange_money' ? 'Orange Money' : 'Afrimoney'} provider ID on the server`,
+        })
+      }
+      if (!config.walletProviderId) {
+        return response.status(503).json({ error: 'Configure the Monime seller payout wallet provider on the server' })
+      }
+      const compactPhone = (parsed.data.payerPhone ?? '').replace(/[()\s-]/g, '')
+      const payerPhone = compactPhone.startsWith('00') ? `+${compactPhone.slice(2)}`
+        : compactPhone.startsWith('+') ? compactPhone
+          : compactPhone.startsWith('0') ? `+232${compactPhone.slice(1)}` : `+232${compactPhone}`
+      if (!/^\+232[0-9]{8,9}$/.test(payerPhone)) {
+        return response.status(400).json({ error: 'Enter a valid Sierra Leone mobile number, such as 0761234567' })
+      }
+      const paymentCode = await monimeRequest('/v1/payment-codes', {
+        method: 'POST',
+        idempotencyKey: `skillshare-order-${order.id}`,
+        body: {
+          mode: 'one_time',
+          name: `SkillShare ${order.product_type} purchase`.slice(0, 64),
+          amount: { currency: order.currency_code, value: order.amount_cents },
+          duration: '30m',
+          authorizedProviders: [providerId],
+          authorizedPhoneNumber: payerPhone,
+          customer: { name: order.buyer_name },
+          reference: order.id,
+          metadata: { orderId: order.id, platform: 'skillshare' },
+        },
+      })
+      if (typeof paymentCode.id !== 'string' || typeof paymentCode.ussdCode !== 'string') {
+        throw new Error('Monime did not return a valid mobile-money payment code')
+      }
+      await pool.query(
+        `UPDATE marketplace_orders
+         SET monime_payment_code_id = $2, payment_method = $3,
+             payer_phone = $4, mobile_money_provider_id = $5
+         WHERE id = $1 AND status = 'pending'`,
+        [order.id, paymentCode.id, parsed.data.method, payerPhone, providerId],
+      )
+      return response.json({
+        paymentCode: paymentCode.ussdCode,
+        payerPhone,
+        provider: parsed.data.method === 'orange_money' ? 'Orange Money' : 'Afrimoney',
+      })
+    } catch (error) {
+      return errorResponse(response, error, 'Could not start marketplace payment')
     }
   })
 
@@ -1011,6 +1503,98 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
 
     try {
       if (typeof eventName !== 'string') return response.status(400).json({ error: 'Missing Monime event name' })
+      if (eventName === 'payment_code.processed') {
+        if (!resourceId) return response.status(400).json({ error: 'Missing Monime payment code ID' })
+        const code = await monimeRequest(`/v1/payment-codes/${encodeURIComponent(resourceId)}`)
+        const processed = eventData?.processedPaymentData ?? code.processedPaymentData
+        if (code.status !== 'completed' || code.id !== resourceId || !uuidSchema.safeParse(code.reference).success
+          || !processed?.amount || typeof processed.channelData?.providerId !== 'string') {
+          return response.status(409).json({ error: 'Monime mobile-money payment is not confirmed' })
+        }
+        const { rows } = await pool.query(
+          `SELECT * FROM marketplace_orders
+           WHERE id = $1 AND monime_payment_code_id = $2`,
+          [code.reference, code.id],
+        )
+        const order = rows[0]
+        if (!order) return response.status(404).json({ error: 'Marketplace order not found for payment code' })
+        if (Number(code.amount?.value) !== order.amount_cents || code.amount?.currency !== order.currency_code
+          || Number(processed.amount.value) !== order.amount_cents || processed.amount.currency !== order.currency_code
+          || code.authorizedPhoneNumber !== order.payer_phone
+          || processed.channelData.providerId !== order.mobile_money_provider_id) {
+          return response.status(409).json({ error: 'Mobile-money payment details do not match the marketplace order' })
+        }
+
+        const client = await pool.connect()
+        try {
+          await client.query('BEGIN')
+          const { rows: locked } = await client.query(
+            'SELECT * FROM marketplace_orders WHERE id = $1 FOR UPDATE',
+            [order.id],
+          )
+          const confirmedOrder = locked[0]
+          if (confirmedOrder.status === 'pending') {
+            await client.query(
+              `UPDATE marketplace_orders SET status = 'paid', paid_at = now(), payout_status = 'pending'
+               WHERE id = $1`,
+              [confirmedOrder.id],
+            )
+            if (confirmedOrder.product_type === 'course') {
+              await client.query(
+                `INSERT INTO course_enrollments (course_id, user_id)
+                 VALUES ($1, $2)
+                 ON CONFLICT (course_id, user_id) DO NOTHING`,
+                [confirmedOrder.course_id, confirmedOrder.buyer_id],
+              )
+            }
+          }
+          await client.query('COMMIT')
+        } catch (error) {
+          await client.query('ROLLBACK')
+          throw error
+        } finally {
+          client.release()
+        }
+
+        try {
+          const { rows: pendingPayout } = await pool.query(
+            `SELECT order_row.id, order_row.seller_amount_cents, order_row.currency_code,
+                    profile.wallet_phone
+             FROM marketplace_orders order_row
+             JOIN seller_payout_profiles profile ON profile.user_id = order_row.seller_id
+             WHERE order_row.id = $1 AND order_row.status = 'paid'
+               AND order_row.payout_status = 'pending' AND order_row.payout_id IS NULL`,
+            [order.id],
+          )
+          if (pendingPayout[0]) {
+            const config = monimeConfig()
+            const payout = await monimeRequest('/v1/payouts', {
+              method: 'POST',
+              idempotencyKey: `skillshare-payout-${order.id}`,
+              body: {
+                amount: { currency: pendingPayout[0].currency_code, value: pendingPayout[0].seller_amount_cents },
+                destination: {
+                  type: 'wallet',
+                  providerId: config.walletProviderId,
+                  phoneNumber: pendingPayout[0].wallet_phone,
+                },
+                metadata: { orderId: order.id, platform: 'skillshare' },
+              },
+            })
+            const payoutStatus = ['pending', 'processing', 'completed', 'failed'].includes(payout.status)
+              ? payout.status : 'pending'
+            await pool.query(
+              `UPDATE marketplace_orders SET payout_id = $2, payout_status = $3, payout_error = NULL
+               WHERE id = $1 AND payout_id IS NULL`,
+              [order.id, payout.id, payoutStatus],
+            )
+          }
+        } catch (payoutError) {
+          console.error('Seller payout submission failed for marketplace order', order.id, payoutError)
+          return response.status(502).json({ error: 'Payment confirmed; seller payout is pending Monime retry' })
+        }
+        return response.json({ received: true })
+      }
       if (eventName.startsWith('checkout_session.')) {
         if (!resourceId) return response.status(400).json({ error: 'Missing checkout session ID' })
         if (eventName === 'checkout_session.completed') {
@@ -1200,6 +1784,27 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }).safeParse(request.body)
     if (!id.success || !parsed.success) return response.status(400).json({ error: 'Invalid course update' })
     try {
+      const { rows: ownedRows } = await pool.query(
+        'SELECT status FROM courses WHERE id = $1 AND creator_id = $2',
+        [id.data, request.userId],
+      )
+      if (!ownedRows[0]) return response.status(404).json({ error: 'Course not found' })
+      const changesContent = ['title', 'description', 'category', 'level', 'isFree', 'priceCents']
+        .some((key) => parsed.data[key] !== undefined)
+      const shouldSubmitForReview = parsed.data.status === 'published'
+        || (ownedRows[0].status === 'published' && changesContent)
+      if (shouldSubmitForReview) {
+        const { rows: verificationRows } = await pool.query(
+          `SELECT profile.role, document.status AS kyc_status
+           FROM profiles profile
+           LEFT JOIN user_kyc_documents document ON document.user_id = profile.user_id
+           WHERE profile.user_id = $1`,
+          [request.userId],
+        )
+        if (verificationRows[0]?.role !== 'admin' && verificationRows[0]?.kyc_status !== 'approved') {
+          return response.status(403).json({ error: 'Submit your identity document in Profile and wait for admin verification before publishing.' })
+        }
+      }
       if (parsed.data.isFree !== undefined || parsed.data.priceCents !== undefined) {
         const { rows: currentCourse } = await pool.query(
           'SELECT is_free, price_cents FROM courses WHERE id = $1 AND creator_id = $2',
@@ -1238,11 +1843,16 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
            title = COALESCE($3, title), description = COALESCE($4, description),
            category = COALESCE($5, category), level = COALESCE($6, level),
            is_free = COALESCE($7, is_free), price_cents = COALESCE($8, price_cents),
-           status = COALESCE($9, status), updated_at = now()
+           status = CASE
+             WHEN $9::text = 'published' OR ($9::text IS NULL AND $10::boolean) THEN 'pending_review'
+             ELSE COALESCE($9, status)
+           END,
+           review_feedback = CASE WHEN $9::text = 'published' OR ($9::text IS NULL AND $10::boolean) THEN NULL ELSE review_feedback END,
+           updated_at = now()
          WHERE id = $1 AND creator_id = $2 RETURNING id, slug, title, status`,
         [id.data, request.userId, parsed.data.title ?? null, parsed.data.description ?? null,
           parsed.data.category ?? null, parsed.data.level ?? null, parsed.data.isFree ?? null,
-          parsed.data.priceCents ?? null, parsed.data.status ?? null],
+          parsed.data.priceCents ?? null, parsed.data.status ?? null, changesContent],
       )
       if (!rows[0]) return response.status(404).json({ error: 'Course not found' })
       return response.json({ course: rows[0] })
@@ -1317,7 +1927,12 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          FROM lessons l JOIN course_modules m ON m.id = l.module_id
          JOIN courses c ON c.id = m.course_id
          LEFT JOIN lesson_progress lp ON lp.lesson_id = l.id AND lp.user_id = $2
-         WHERE l.id = $1 AND (
+         WHERE l.id = $1
+           AND EXISTS (
+             SELECT 1 FROM profiles creator
+             WHERE creator.user_id = c.creator_id AND creator.role <> 'admin'
+           )
+           AND (
            c.creator_id = $2 OR EXISTS (
              SELECT 1 FROM course_enrollments e WHERE e.course_id = c.id AND e.user_id = $2
            ) OR (c.status = 'published' AND c.is_free = true)
@@ -1570,7 +2185,13 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
       const { rows } = await pool.query(
         `SELECT cm.user_id, cm.role, cm.joined_at, p.username, p.full_name, p.avatar_url
          FROM community_members cm JOIN profiles p ON p.user_id = cm.user_id
-         WHERE cm.community_id = $1 AND EXISTS (
+         WHERE cm.community_id = $1 AND p.role <> 'admin'
+           AND EXISTS (
+             SELECT 1 FROM communities community
+             JOIN profiles visible_owner ON visible_owner.user_id = community.owner_id
+             WHERE community.id = cm.community_id AND visible_owner.role <> 'admin'
+           )
+           AND EXISTS (
            SELECT 1 FROM community_members actor
            WHERE actor.community_id = $1 AND actor.user_id = $2
              AND actor.role IN ('owner', 'admin', 'moderator')
@@ -1623,7 +2244,11 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
         `SELECT c.privacy = 'public' OR EXISTS (
            SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = $2::uuid
          ) AS can_view
-         FROM communities c WHERE c.id = $1`,
+        FROM communities c
+        WHERE c.id = $1 AND EXISTS (
+          SELECT 1 FROM profiles owner
+          WHERE owner.user_id = c.owner_id AND owner.role <> 'admin'
+        )`,
         [id.data, request.userId ?? null],
       )
       if (!accessRows[0]) return response.status(404).json({ error: 'Community not found' })
@@ -1636,7 +2261,11 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          FROM posts p JOIN communities c ON c.id = p.community_id
          JOIN profiles pr ON pr.user_id = p.author_id
          LEFT JOIN post_reactions r ON r.post_id = p.id
-         WHERE c.id = $1 AND p.moderation_status = 'approved'
+           AND NOT EXISTS (
+             SELECT 1 FROM profiles reacting
+             WHERE reacting.user_id = r.user_id AND reacting.role = 'admin'
+           )
+         WHERE c.id = $1 AND p.moderation_status = 'approved' AND pr.role <> 'admin'
          GROUP BY p.id, pr.username, pr.full_name, pr.avatar_url ORDER BY p.created_at DESC LIMIT 50`,
          [id.data, request.userId ?? null],
       )
@@ -1656,7 +2285,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          JOIN community_members actor ON actor.community_id = p.community_id
          WHERE p.community_id = $1 AND actor.user_id = $2
            AND actor.role IN ('owner', 'admin', 'moderator')
-           AND p.moderation_status = 'pending'
+           AND p.moderation_status = 'pending' AND pr.role <> 'admin'
          ORDER BY p.created_at LIMIT 100`,
         [id.data, request.userId],
       )
@@ -1684,7 +2313,11 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          FROM post_comments c JOIN profiles p ON p.user_id = c.author_id
          JOIN posts post ON post.id = c.post_id
          LEFT JOIN communities community ON community.id = post.community_id
-         WHERE c.post_id = $1 AND post.moderation_status = 'approved'
+         WHERE c.post_id = $1 AND post.moderation_status = 'approved' AND p.role <> 'admin'
+           AND EXISTS (
+             SELECT 1 FROM profiles author
+             WHERE author.user_id = post.author_id AND author.role <> 'admin'
+           )
            AND (community.id IS NULL OR community.privacy = 'public'
              OR EXISTS (SELECT 1 FROM community_members cm WHERE cm.community_id = community.id AND cm.user_id = $2::uuid))
          ORDER BY c.created_at LIMIT 100`,
@@ -1706,6 +2339,10 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          SELECT post.id, $2, $3
          FROM posts post LEFT JOIN communities community ON community.id = post.community_id
          WHERE post.id = $1 AND post.moderation_status = 'approved'
+           AND EXISTS (
+             SELECT 1 FROM profiles author
+             WHERE author.user_id = post.author_id AND author.role <> 'admin'
+           )
            AND (community.id IS NULL OR community.privacy = 'public'
              OR EXISTS (SELECT 1 FROM community_members cm WHERE cm.community_id = community.id AND cm.user_id = $2))
          RETURNING id, post_id, author_id, content, created_at`,
@@ -1753,9 +2390,11 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
       const { rows } = await pool.query(
         `SELECT p.id, p.title, p.description, p.cover_url, p.repository_url, p.live_url, p.created_at,
                 p.owner_id, pr.username, pr.full_name, pr.avatar_url,
-                count(DISTINCT c.id)::int AS comment_count
+                count(DISTINCT c.id) FILTER (WHERE commenter.role <> 'admin')::int AS comment_count
          FROM projects p JOIN profiles pr ON pr.user_id = p.owner_id
          LEFT JOIN project_comments c ON c.project_id = p.id
+         LEFT JOIN profiles commenter ON commenter.user_id = c.author_id
+         WHERE pr.role <> 'admin'
          GROUP BY p.id, pr.username, pr.full_name, pr.avatar_url
          ORDER BY p.created_at DESC LIMIT 100`,
       )
@@ -1824,7 +2463,13 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
       const { rows } = await pool.query(
         `SELECT c.id, c.content, c.created_at, c.author_id, p.username, p.full_name
          FROM project_comments c JOIN profiles p ON p.user_id = c.author_id
-         WHERE c.project_id = $1 ORDER BY c.created_at LIMIT 100`,
+        WHERE c.project_id = $1 AND p.role <> 'admin'
+          AND EXISTS (
+            SELECT 1 FROM projects project
+            JOIN profiles owner ON owner.user_id = project.owner_id
+            WHERE project.id = c.project_id AND owner.role <> 'admin'
+          )
+        ORDER BY c.created_at LIMIT 100`,
         [id.data],
       )
       return response.json({ comments: rows })
@@ -1840,7 +2485,10 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     try {
       const { rows } = await pool.query(
         `INSERT INTO project_comments (project_id, author_id, content)
-         SELECT id, $2, $3 FROM projects WHERE id = $1
+         SELECT project.id, $2, $3
+         FROM projects project
+         JOIN profiles owner ON owner.user_id = project.owner_id AND owner.role <> 'admin'
+         WHERE project.id = $1
          RETURNING id, project_id, author_id, content, created_at`,
         [id.data, request.userId, parsed.data.content],
       )
@@ -1855,7 +2503,8 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     try {
       const { rows } = await pool.query(
         `SELECT n.id, n.kind, n.title, n.body, n.resource_type, n.resource_id, n.created_at, n.read_at,
-                p.username AS actor_username, p.full_name AS actor_name
+                CASE WHEN p.role = 'admin' THEN NULL ELSE p.username END AS actor_username,
+                CASE WHEN p.role = 'admin' THEN NULL ELSE p.full_name END AS actor_name
          FROM notifications n LEFT JOIN profiles p ON p.user_id = n.actor_id
          WHERE n.user_id = $1 ORDER BY n.created_at DESC LIMIT 50`,
         [request.userId],
@@ -1942,7 +2591,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
          FROM direct_conversation_pairs d JOIN conversations c ON c.id = d.conversation_id
          JOIN LATERAL (SELECT CASE WHEN d.user_low = $1 THEN d.user_high ELSE d.user_low END AS user_id) other ON true
          JOIN profiles p ON p.user_id = other.user_id
-         WHERE $1 IN (d.user_low, d.user_high)
+         WHERE $1 IN (d.user_low, d.user_high) AND p.role <> 'admin'
          ORDER BY COALESCE(
            (SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id),
            c.created_at
@@ -1962,8 +2611,11 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     try {
       await client.query('BEGIN')
       const { rows: recipientRows } = await client.query(
-        'SELECT 1 FROM users WHERE id = $1',
-        [parsed.data.recipientId],
+        `SELECT 1
+         FROM profiles requester
+         JOIN profiles recipient ON recipient.user_id = $2 AND recipient.role <> 'admin'
+         WHERE requester.user_id = $1 AND requester.role <> 'admin'`,
+        [request.userId, parsed.data.recipientId],
       )
       if (!recipientRows[0]) {
         await client.query('ROLLBACK')
@@ -2008,7 +2660,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
-  router.get('/conversations/:id/messages', requireUser, async (request, response) => {
+  router.get('/conversations/:id/messages', requireUser, hideAdminConversation, async (request, response) => {
     const id = uuidSchema.safeParse(request.params.id)
     if (!id.success) return response.status(400).json({ error: 'Invalid conversation ID' })
     try {
@@ -2077,7 +2729,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
-  router.get('/conversations/:id/attachments/:attachmentId', requireUser, async (request, response) => {
+  router.get('/conversations/:id/attachments/:attachmentId', requireUser, hideAdminConversation, async (request, response) => {
     const conversationId = uuidSchema.safeParse(request.params.id)
     const attachmentId = uuidSchema.safeParse(request.params.attachmentId)
     if (!conversationId.success || !attachmentId.success) return response.status(400).json({ error: 'Invalid attachment' })
@@ -2103,7 +2755,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
-  router.post('/conversations/:id/messages', requireUser, async (request, response) => {
+  router.post('/conversations/:id/messages', requireUser, hideAdminConversation, async (request, response) => {
     const id = uuidSchema.safeParse(request.params.id)
     const parsed = z.object({
       content: z.string().trim().max(3000).default(''),
@@ -2209,7 +2861,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
-  router.patch('/conversations/:id/messages/:messageId', requireUser, async (request, response) => {
+  router.patch('/conversations/:id/messages/:messageId', requireUser, hideAdminConversation, async (request, response) => {
     const conversationId = uuidSchema.safeParse(request.params.id)
     const messageId = uuidSchema.safeParse(request.params.messageId)
     const parsed = z.object({ content: z.string().trim().min(1).max(3000) }).strict().safeParse(request.body)
@@ -2252,7 +2904,7 @@ export function createFeatureRouter({ requireUser, getOptionalUserId, io }) {
     }
   })
 
-  router.delete('/conversations/:id/messages/:messageId', requireUser, async (request, response) => {
+  router.delete('/conversations/:id/messages/:messageId', requireUser, hideAdminConversation, async (request, response) => {
     const conversationId = uuidSchema.safeParse(request.params.id)
     const messageId = uuidSchema.safeParse(request.params.messageId)
     const parsed = z.object({ scope: z.enum(['me', 'everyone']) }).strict().safeParse(request.body)

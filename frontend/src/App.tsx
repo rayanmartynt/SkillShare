@@ -8,7 +8,7 @@ import { motion } from 'framer-motion'
 import {
   BookOpen, ChevronRight, CircleHelp, Compass, Flame,
   FolderKanban, GraduationCap, Home, LayoutList, LogOut,
-  MessageCircle, Search, Settings,
+  MessageCircle, Search, Settings, ShieldCheck,
   Trophy, UserRound, Users, X
 } from 'lucide-react'
 import './App.css'
@@ -35,6 +35,7 @@ const ProjectsScreen = lazy(() => import('./components/FeatureScreens').then((mo
 const TutorialsScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.TutorialsScreen })))
 const RoadmapsScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.RoadmapsScreen })))
 const HelpSupportScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.HelpSupportScreen })))
+const AdminDashboardScreen = lazy(() => import('./components/FeatureScreens').then((module) => ({ default: module.AdminDashboardScreen })))
 const MobileMoreMenu = lazy(() => import('./components/MobileMoreMenu').then((module) => ({ default: module.MobileMoreMenu })))
 
 const navItems = [
@@ -196,6 +197,16 @@ function App() {
       })
   }, [])
 
+  useEffect(() => {
+      if (user?.role === 'admin') {
+        setActiveNav('Admin')
+        setSearch('')
+        setMobileMoreOpen(false)
+      } else if (activeNav === 'Admin') {
+        setActiveNav('Home')
+      }
+  }, [user?.role, activeNav])
+
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setAuthBusy(true)
@@ -207,7 +218,10 @@ function App() {
       queryClient.clear()
       setUser(result.user)
       setAuthOpen(false)
-      setToast(authMode === 'sign-in' ? 'Signed in successfully' : 'Account created successfully')
+      if (authMode === 'register') setActiveNav('Profile')
+      setToast(authMode === 'sign-in'
+        ? 'Signed in successfully'
+        : 'Account created. Upload an identity document in Profile to verify your account.')
       window.setTimeout(() => setToast(''), 2600)
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : 'Could not authenticate')
@@ -216,9 +230,9 @@ function App() {
     }
   }
 
-  function openMarketplaceTestCheckout(orderId: string) {
-    setCheckoutPage({ orderId, mode: 'test' })
-    window.history.replaceState({}, '', `${window.location.pathname}?checkout=test&orderId=${encodeURIComponent(orderId)}`)
+  function openMarketplaceCheckout(orderId: string, mode: 'test' | 'payment') {
+    setCheckoutPage({ orderId, mode })
+    window.history.replaceState({}, '', `${window.location.pathname}?checkout=${mode === 'test' ? 'test' : 'return'}&orderId=${encodeURIComponent(orderId)}`)
   }
 
   async function handlePaidCoursePurchase(courseId: string) {
@@ -232,15 +246,8 @@ function App() {
     setCheckoutCourse(courseId)
     try {
       const checkout = await startMarketplaceCheckout('course', courseId)
-      if (checkout.testMode) {
-        if (!checkout.checkoutUrl) throw new Error('Test checkout did not return an order page.')
-        openMarketplaceTestCheckout(checkout.orderId)
-        setCheckoutCourse('')
-        return
-      }
-
-      if (!checkout.checkoutUrl) throw new Error('Checkout did not return a payment link.')
-      window.location.assign(checkout.checkoutUrl)
+      openMarketplaceCheckout(checkout.orderId, checkout.testMode ? 'test' : 'payment')
+      setCheckoutCourse('')
     } catch (error) {
       setPurchaseError(error instanceof Error ? error.message : 'Could not start course checkout')
       setCheckoutCourse('')
@@ -393,7 +400,10 @@ function App() {
     'Public Profile': { title: profileUsername ? `@${profileUsername}` : 'Member profile', description: 'View this member’s profile, skills, and portfolio.' },
     Settings: { title: 'Account settings', description: 'Manage your account details, appearance, and password security.' },
     'Help & Support': { title: 'Help & support', description: 'Find quick answers or connect with other learners.' },
+    Admin: { title: 'Admin dashboard', description: 'Review identity documents, users, courses, and books.' },
   }
+  const isAdmin = user?.role === 'admin'
+  const visibleNavItems = isAdmin ? [{ label: 'Admin', icon: ShieldCheck }] : navItems
   const filteredCatalogCourses = (catalogQuery.data ?? [])
     .filter((course) => {
       if (courseFilter === 'Beginner') return course.level === 'beginner'
@@ -411,15 +421,15 @@ function App() {
   }
 
   return (
-    <div className={`${dark ? 'app dark' : 'app'}${activeNav === 'Messages' ? ' messages-active' : ''}${mobileChatOpen ? ' chat-mobile-open' : ''}`}>
+    <div className={`${dark ? 'app dark' : 'app'}${activeNav === 'Messages' ? ' messages-active' : ''}${mobileChatOpen ? ' chat-mobile-open' : ''}${isAdmin ? ' admin-app' : ''}`}>
       <aside className="sidebar">
-        <button className="brand" aria-label="SkillShare home">
+        <button className="brand" aria-label={isAdmin ? 'SkillShare administration' : 'SkillShare home'}>
           <span className="brand-mark"><BookOpen size={20} strokeWidth={2.5} /></span>
-          <span>SkillShare</span>
+          <span>{isAdmin ? 'SkillShare Admin' : 'SkillShare'}</span>
         </button>
 
-        <nav className="side-nav" aria-label="Main navigation">
-          {navItems.map((item) => (
+        <nav className="side-nav" aria-label={isAdmin ? 'Administrator navigation' : 'Main navigation'}>
+          {visibleNavItems.map((item) => (
             <button
               key={item.label}
               className={`${activeNav === item.label ? 'nav-item active' : 'nav-item'}${item.label === 'Messages' ? ' message-nav-item' : ''}`}
@@ -434,16 +444,18 @@ function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <button className="nav-item" onClick={() => setActiveNav('Settings')}><Settings size={20} /><span>Settings</span></button>
-          <button className="nav-item" onClick={() => setActiveNav('Profile')}><UserRound size={20} /><span>Profile</span></button>
-          <button className="nav-item" onClick={() => setActiveNav('Help & Support')}><CircleHelp size={20} /><span>Help & Support</span></button>
+          {!isAdmin && <>
+            <button className="nav-item" onClick={() => setActiveNav('Settings')}><Settings size={20} /><span>Settings</span></button>
+            <button className="nav-item" onClick={() => setActiveNav('Profile')}><UserRound size={20} /><span>Profile</span></button>
+            <button className="nav-item" onClick={() => setActiveNav('Help & Support')}><CircleHelp size={20} /><span>Help & Support</span></button>
+          </>}
           {user && <button className="nav-item logout-nav-item" aria-label="Sign out" disabled={signOutBusy} onClick={() => void handleSignOut()}><LogOut size={20} /><span>{signOutBusy ? 'Signing out…' : 'Sign out'}</span></button>}
         </div>
       </aside>
 
       <main className="main">
         <header className="topbar">
-          <label className="search-box">
+          {isAdmin ? <div className="admin-console-label"><ShieldCheck size={18} /><span><small>RESTRICTED WORKSPACE</small><strong>Administration</strong></span></div> : <label className="search-box">
             <Search size={19} />
             <input
               value={search}
@@ -474,12 +486,12 @@ function App() {
                 ))}
               </div>
             )}
-          </label>
+          </label>}
           <div className="top-actions">
-            <Suspense fallback={<span className="realtime-status">Notifications</span>}>
+            {!isAdmin && <Suspense fallback={<span className="realtime-status">Notifications</span>}>
               <NotificationsButton user={user} />
-            </Suspense>
-            <button className="top-avatar" onClick={() => {
+            </Suspense>}
+            {!isAdmin && <button className="top-avatar" onClick={() => {
               if (user?.avatar_url) {
                 setProfilePhotoPreview({ src: user.avatar_url, alt: `${user.full_name}'s profile picture` })
               } else if (user) setActiveNav('Profile')
@@ -489,7 +501,7 @@ function App() {
               }
             }} aria-label={user?.avatar_url ? `View ${user.full_name}'s profile picture` : user ? 'Your profile' : 'Sign in'}>
               {user?.avatar_url ? <img src={user.avatar_url} alt="" /> : <span className="avatar-placeholder">{user?.full_name.slice(0, 1).toUpperCase() ?? '?'}</span>}
-            </button>
+            </button>}
             {profilePhotoPreview && <ProfilePictureViewer {...profilePhotoPreview} onClose={() => setProfilePhotoPreview(null)} />}
           </div>
         </header>
@@ -519,7 +531,9 @@ function App() {
                   ))}
                 </div>
               )}
-              {activeNav === 'Public Profile' ? (
+              {activeNav === 'Admin' && user?.role === 'admin' ? (
+                <AdminDashboardScreen />
+              ) : activeNav === 'Public Profile' ? (
                 <PublicProfileScreen
                   username={profileUsername}
                   viewer={user}
@@ -654,8 +668,8 @@ function App() {
                   setAuthMode('sign-in')
                   setAuthError('Sign in to buy or sell developer books.')
                   setAuthOpen(true)
-                }} onTestCheckout={(orderId) => {
-                  openMarketplaceTestCheckout(orderId)
+                }} onCheckout={(orderId, mode) => {
+                  openMarketplaceCheckout(orderId, mode)
                 }} onCreateCourse={() => {
                   setExploreSection('Courses')
                   setCourseCreatorOpen(true)
@@ -845,14 +859,19 @@ function App() {
         </div>
       </main>
 
-      <nav className="mobile-nav">
+      <nav className="mobile-nav" aria-label={isAdmin ? 'Administrator navigation' : 'Mobile navigation'}>
+        {isAdmin ? <>
+          <button className={activeNav === 'Admin' ? 'active' : ''} onClick={() => setActiveNav('Admin')}><ShieldCheck size={20} /><span>Admin</span></button>
+          <button className={mobileMoreOpen ? 'active' : ''} aria-expanded={mobileMoreOpen} onClick={() => setMobileMoreOpen((open) => !open)}><LayoutList size={20} /><span>More</span></button>
+        </> : <>
         <button className={activeNav === 'Home' ? 'active' : ''} onClick={() => setActiveNav('Home')}><Home size={20} /><span>Home</span></button>
         <button className={activeNav === 'Explore' ? 'active' : ''} onClick={() => setActiveNav('Explore')}><Compass size={20} /><span>Explore</span></button>
         <button className={activeNav === 'My Learning' ? 'active' : ''} onClick={() => setActiveNav('My Learning')}><GraduationCap size={20} /><span>Learn</span></button>
         <button className={activeNav === 'Messages' ? 'active' : ''} aria-label={unreadMessageCount > 0 ? `Messages, ${unreadMessageCount} unread` : 'Messages'} onClick={() => setActiveNav('Messages')}><MessageCircle size={20} /><span>Messages</span>{unreadMessageCount > 0 && <i className="mobile-unread-badge" aria-hidden="true">{unreadMessageLabel}</i>}</button>
         <button className={mobileMoreOpen ? 'active' : ''} aria-expanded={mobileMoreOpen} onClick={() => setMobileMoreOpen((open) => !open)}><LayoutList size={20} /><span>More</span></button>
+        </>}
       </nav>
-      {mobileMoreOpen && <Suspense fallback={null}><MobileMoreMenu user={Boolean(user)} onSignOut={() => {
+      {mobileMoreOpen && <Suspense fallback={null}><MobileMoreMenu user={Boolean(user)} admin={user?.role === 'admin'} onSignOut={() => {
         setMobileMoreOpen(false)
         void handleSignOut()
       }} onClose={() => setMobileMoreOpen(false)} onNavigate={(label) => {

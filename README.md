@@ -57,13 +57,29 @@ Open `http://localhost:5173`. Vite proxies `/api` requests to the backend at `ht
 
 ## Creator marketplace development checkout
 
-In development, paid creator courses and digital or printed developer books use a local checkout and do not require payment-provider credentials or seller payout setup. Selecting **Buy** opens a checkout panel with the order and amount. The buyer must select **Complete test checkout** to mark the order paid; this grants course enrollment or digital-book download access. No payment is collected and no payout is sent. This mode is enabled automatically outside production and is forcibly disabled when `NODE_ENV=production`.
+In development, paid creator courses and digital or printed developer books use a local checkout and do not require payment-provider credentials or seller payout setup. The checkout previews card, Orange Money, and Afrimoney choices, but completing a development checkout is simulated: no payment is collected and no payout is sent. In production, buyers choose card or a mobile-money provider; mobile payments are restricted to the entered payer number and are confirmed by a signed Monime webhook before course access or book delivery is granted. Seller name and payout number are read-only order details; Monime collects payment and pays the seller after confirmation. Configure `MONIME_ORANGE_MONEY_PROVIDER_ID` and `MONIME_AFRIMONEY_PROVIDER_ID` using the provider IDs enabled for your Monime Space. This mode is enabled automatically outside production and is forcibly disabled when `NODE_ENV=production`.
 
 Apply migrations with `npm.cmd run db:migrate` before using marketplace APIs. A real payment provider and verified payment confirmation must be implemented and configured before accepting real purchases in production.
 
 Course videos (MP4/WebM, up to 100 MB), book files (PDF/EPUB, up to 25 MB), and private message attachments are stored under `backend/private-media/` and are served only to authorized users; back up this directory along with `backend/uploads/` and PostgreSQL. Message attachments support JPEG, PNG, GIF, and WebP images (up to 10 MB), MP4/WebM videos (up to 100 MB), and PDF/DOCX documents (up to 25 MB). Local filesystem storage is suitable for development, not a multi-instance production deployment. Configure durable private object storage and payment confirmation before public launch.
 
 Members can publish portfolio projects from the Projects section with an uploaded cover image, summary, repository link, or live demo. Projects are shown on their public profile. Other members can open profiles from people search, suggestions, project bylines, and the global search, then start a direct conversation. Email addresses and private account information are not included in public profiles.
+
+New accounts can browse and learn while identity verification is pending, but buying, publishing courses, and listing books require admin approval. Members upload a passport, driver-license, or national-ID image/PDF from Profile. Files are stored in the backend's private `private-media/kyc/` directory and can only be viewed through an authenticated admin endpoint; they are not served from the public uploads directory or included in public profile data. The Admin dashboard lists users, reviews identity submissions, and approves/rejects new course and book listings. Use private, access-controlled storage and define a retention/deletion policy before deploying with real identity documents; back up this private directory only to an appropriately protected location.
+
+To grant the first administrator, create and sign in to that account, then run this one-time statement against the configured PostgreSQL database using pgAdmin or `psql` (replace the email with the exact admin account):
+
+```sql
+UPDATE profiles
+SET role = 'admin', updated_at = now()
+FROM users
+WHERE profiles.user_id = users.id
+  AND lower(users.email) = lower('admin@example.com');
+```
+
+Reload SkillShare after the update to load the administrator role. Do not grant admin access solely by an email allowlist: this project does not currently verify email ownership at signup.
+
+Administrator accounts open a dedicated admin console instead of the learner dashboard. Their profiles and authored content are excluded from member search, public profiles, feeds, course and book listings, community/project listings, social connections, and direct conversations. Account details remain available only through the admin-only user review API.
 
 ## Run a project independently
 
